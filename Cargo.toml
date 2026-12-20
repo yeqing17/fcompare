@@ -1,0 +1,46 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/fcompare-core",
+    "crates/fcompare-cli",
+    "apps/fcompare-desktop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.90"
+repository = "https://github.com/yeqing17/fcompare"
+authors = ["fcompare contributors"]
+
+[workspace.dependencies]
+clap = { version = "4.6", features = ["derive"] }
+cpui = { version = "0.4.0", features = ["png", "jpeg"] }
+cpui-test = "0.4.0"
+crc32fast = "1.5"
+csv = "1.4"
+fcompare-core = { path = "crates/fcompare-core" }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+globset = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+regex = "1"
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+similar = "3.3.0"
+walkdir = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

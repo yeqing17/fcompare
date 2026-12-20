@@ -1,0 +1,2405 @@
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand, ValueEnum};
+use fcompare_core::{
+    CompareMode, Error, FolderOptions, ImageCompareOptions, Report, ReportFormat, Result,
+    TableCompareOptions, TextCompareOptions, TextEncodingChoice, VersionScheme, compare_archives,
+    compare_folders, compare_images, compare_mp3, compare_table_files, compare_text_with,
+    compare_versions, hex, is_json_table_path, is_xlsx_path, merge, read_text,
+    read_text_with_encoding, report_from_archive, report_from_folder, report_from_image,
+    report_from_mp3, report_from_table, report_from_text, report_from_version, unified_diff,
+    validate_ignore_line_regexes, write_report,
+};
+use fcompare_core::{
+    SyncBackupRecord, SyncDirection, apply_sync_with_backups, list_sync_backup_records, plan_sync,
+    restore_sync_backups,
+};
+use fcompare_core::{TextBackupRecord, list_text_backup_records, restore_text_backup};
+use fcompare_core::{
+    apply_unified_patch, extract_archive_all, extract_archive_entry, list_archive,
+    write_text_preserving_encoding_with_backup,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum ModeArg {
+    Auto,
+    Text,
+    Folder,
+    Archive,
+    Table,
+    Image,
+    Hex,
+    Mp3,
+    Version,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum SyncDirectionArg {
+    #[value(name = "left-to-right")]
+    LeftToRight,
+    #[value(name = "right-to-left")]
+    RightToLeft,
+    #[value(name = "both-ways")]
+    BothWays,
+}
+
+impl From<SyncDirectionArg> for SyncDirection {
+    fn from(value: SyncDirectionArg) -> Self {
+        match value {
+            SyncDirectionArg::LeftToRight => SyncDirection::LeftToRight,
+            SyncDirectionArg::RightToLeft => SyncDirection::RightToLeft,
+            SyncDirectionArg::BothWays => SyncDirection::BothWays,
+        }
+    }
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Merge three text files against their common ancestor
+    #[command(
+        long_about = "Perform a three-way text merge of LEFT and RIGHT against their common ancestor BASE.\n\nNon-overlapping edits are combined. Overlapping edits are written with standard conflict markers (<<<<<<< LEFT, ||||||| BASE, =======, >>>>>>> RIGHT) and need to be resolved separately.\n\nThe merged text is printed to stdout unless --output is given. An existing output file is only replaced with --force. Exit codes: 0 = clean merge, 1 = conflict markers remain, 2 = error."
+    )]
+    Merge {
+        /// Common ancestor text file
+        base: PathBuf,
+        /// Our revision
+        left: PathBuf,
+        /// Their revision
+        right: PathBuf,
+        /// Write the merged text to this path instead of printing it
+        #[arg(short, long, value_name = "PATH")]
+        output: Option<PathBuf>,
+        /// Allow --output to replace an existing file
+        #[arg(long)]
+        force: bool,
+    },
+    /// Strictly apply a unified diff to one text file
+    #[command(
+        long_about = "Strictly apply a unified diff to one text file.\n\nWith no output option the patched text is printed to stdout after it has been validated. Use --output to write a new file, or --in-place to rewrite TARGET after storing a safety copy (the core preserves the target's original encoding). Patch context and line counts must match exactly; no fuzz is applied."
+    )]
+    Patch {
+        /// Text file to patch
+        target: PathBuf,
+        /// Unified diff file (.patch or .diff)
+        patch: PathBuf,
+        /// Write the patched text to this new file instead of printing it
+        #[arg(short, long, value_name = "PATH", conflicts_with = "in_place")]
+        output: Option<PathBuf>,
+        /// Rewrite TARGET in place, keeping its encoding and a safety copy
+        #[arg(long)]
+        in_place: bool,
+        /// Allow --output to replace an existing file
+        #[arg(long)]
+        force: bool,
+    },
+    /// Extract one verified entry from a ZIP archive to a chosen output file
+    #[command(
+        long_about = "Extract one entry from a ZIP archive to a chosen output file.\n\nThe entry is located by its exact central-directory path, inflated in memory and CRC32-checked before the destination is created. Directory entries and encrypted entries are refused. Existing output files are only replaced with --force; the source archive itself is never an allowed destination."
+    )]
+    Extract {
+        /// ZIP archive to read
+        archive: PathBuf,
+        /// Entry path inside the archive (for example docs/note.txt)
+        entry: String,
+        /// Destination file for the verified bytes
+        output: PathBuf,
+        /// Replace OUTPUT when it already exists
+        #[arg(long)]
+        force: bool,
+    },
+    /// Extract every file entry of a ZIP archive into a new or empty folder
+    #[command(
+        long_about = "Extract every file entry of a ZIP archive into a new or empty folder.\n\nAll entry paths are validated before anything is created: absolute paths, drive prefixes, empty components and .. components are refused so an archive cannot write outside OUTPUT_DIR. The destination must be new or an existing empty directory. Each file is inflated and CRC32-checked before it is written."
+    )]
+    ExtractAll {
+        /// ZIP archive to read
+        archive: PathBuf,
+        /// New or existing empty directory to receive the files
+        output_dir: PathBuf,
+    },
+    /// Preview or apply a folder sync, with safety snapshots before writes
+    #[command(
+        long_about = "Preview or apply a folder synchronization plan.\n\nBy default this is a dry run: it prints the complete plan, including items left for manual review, but writes nothing. With --apply, every destination root is snapshotted under --backup-dir (or fcompare's normal backups folder) before any change. Existing snapshot records can be inspected and restored from the desktop Restore points dialog.\n\nExit codes: 0 = in sync or applied without errors or manual-review items; 1 = plan has changes (dry run), or items remain for manual review/errors occurred; 2 = invalid arguments or I/O error. Folder filters such as --include, --exclude and --no-recursive are the normal top-level options."
+    )]
+    Sync {
+        /// Left folder (the source for the default left-to-right direction)
+        left: PathBuf,
+        /// Right folder (the destination for the default direction)
+        right: PathBuf,
+        /// Which side should be updated
+        #[arg(long, value_enum, default_value_t = SyncDirectionArg::LeftToRight)]
+        direction: SyncDirectionArg,
+        /// Execute the plan. Without this flag the command is a read-only preview.
+        #[arg(long)]
+        apply: bool,
+        /// Parent folder for the pre-sync safety snapshot (default: fcompare's backups folder)
+        #[arg(long, value_name = "DIR")]
+        backup_dir: Option<PathBuf>,
+    },
+    /// List saved sync restore points from a backup folder
+    #[command(
+        long_about = "List the saved sync restore points in a backup folder, newest first.\n\nEach entry shows the sync group, target folder, snapshot folder and entry count. Pass a group or snapshot name to `fcompare restore`. Only snapshots with a readable manifest are listed; the default folder is fcompare's normal backups folder."
+    )]
+    Backups {
+        /// Backup parent folder to inspect (default: fcompare's backups folder)
+        #[arg(long, value_name = "DIR")]
+        backup_dir: Option<PathBuf>,
+    },
+    /// Preview or restore a saved sync restore point
+    #[command(
+        long_about = "Restore target folders from a saved sync restore point.\n\nSELECTOR is a sync group (all snapshots in that group, so a two-way sync restores both folders) or one snapshot folder name, as shown by `fcompare backups`. By default this is a dry run: it prints what would be restored and writes nothing. With --apply the target folders are replaced with the snapshot contents; the snapshots stay available for retry. Exit codes: 0 = preview printed or restore completed, 2 = invalid selector or restore error."
+    )]
+    Restore {
+        /// Sync group or snapshot folder name printed by `fcompare backups`
+        selector: String,
+        /// Backup parent folder containing the restore point (default: fcompare's backups folder)
+        #[arg(long, value_name = "DIR")]
+        backup_dir: Option<PathBuf>,
+        /// Replace the target folder(s) with the selected snapshot(s)
+        #[arg(long)]
+        apply: bool,
+    },
+    /// List saved text restore points from a backup folder
+    #[command(
+        long_about = "List saved text safety copies that have a valid metadata manifest, newest first.\n\nEach entry shows its 1-based index, backup folder name, creation time, original byte count and target file. Pass an index or backup folder name to `fcompare text-restore`. Legacy backups without metadata are ignored, and the default folder is fcompare's normal backups folder."
+    )]
+    TextBackups {
+        /// Backup parent folder to inspect (default: fcompare's backups folder)
+        #[arg(long, value_name = "DIR")]
+        backup_dir: Option<PathBuf>,
+    },
+    /// Preview or restore exact original bytes from a saved text restore point
+    #[command(
+        long_about = "Preview or restore one saved text restore point.\n\nSELECTOR is the 1-based index shown by `fcompare text-backups` (1 is newest) or the backup folder name such as text-backup-1797675222767. By default this is a dry run: it prints the target file and byte count without writing anything. With --apply the recorded original bytes replace the target text file; only managed backups with a valid manifest are accepted. Exit codes: 0 = preview printed or restore completed, 2 = invalid selector or restore error."
+    )]
+    TextRestore {
+        /// Text restore point index or backup folder name printed by `fcompare text-backups`
+        selector: String,
+        /// Backup parent folder containing the restore point (default: fcompare's backups folder)
+        #[arg(long, value_name = "DIR")]
+        backup_dir: Option<PathBuf>,
+        /// Write the recorded original bytes back to the target file
+        #[arg(long)]
+        apply: bool,
+    },
+}
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "fcompare",
+    version,
+    about = "fcompare - featherweight compare toolbox",
+    long_about = "A fast, native compare toolbox: text, folders, ZIP archives, tables, images, hex, MP3 and versions.\n\nExit codes: 0 = identical, clean merge, or the patch/extraction succeeded; 1 = differences found or conflicts remain in a merge; 2 = error or invalid usage.\n\nText comparisons can write their unified diff to a file with --patch-out <PATH>.\nUse `fcompare merge <BASE> <LEFT> <RIGHT> [--output <PATH>]` for a three-way text merge.\nUse `fcompare patch <TARGET> <PATCH> [--output <PATH> | --in-place]` to preview or strictly apply a unified diff.\nUse `fcompare extract <ARCHIVE> <ENTRY> <OUTPUT> [--force]` to save one verified ZIP entry.\nUse `fcompare extract-all <ARCHIVE> <OUTPUT_DIR>` to extract every file entry into a new or empty folder.\nUse `fcompare sync <LEFT_DIR> <RIGHT_DIR> [--direction left-to-right|right-to-left|both-ways] [--apply]` to preview or safely apply a folder sync.\nUse `fcompare backups [--backup-dir <DIR>]` and `fcompare restore <GROUP_OR_SNAPSHOT> [--backup-dir <DIR>] [--apply]` to list and restore saved sync snapshots.\nUse `fcompare text-backups [--backup-dir <DIR>]` and `fcompare text-restore <INDEX_OR_BACKUP_NAME> [--backup-dir <DIR>] [--apply]` to list and restore saved text safety copies.\nFolder comparisons can label byte-identical one-sided files as renamed with --detect-renames. Repeatable --include and --exclude globs filter folder and sync file entries.\nTable mode also compares JSON arrays of objects, JSON Lines, and XLSX worksheets (first sheet by default; use --xlsx-sheet to select another; read-only). Numeric table cells can ignore differences within --numeric-tolerance, optionally limited to --numeric-tolerance-columns; add --relative-numeric-tolerance for scale-relative comparison. --numeric-tolerance-overrides COLUMN=TOLERANCE,... gives individual columns their own absolute threshold; --relative-numeric-tolerance-overrides COLUMN=TOLERANCE,... sets per-column relative thresholds. When a numeric tolerance is active, grouped thousands (1,234.50) and trailing percentages (12.5%) are understood.",
+    arg_required_else_help = true
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+    /// Left file, directory, or (in version mode) version string
+    left: Option<String>,
+    /// Right file, directory, or (in version mode) version string
+    right: Option<String>,
+    /// Comparison mode; auto chooses from the file type
+    #[arg(short, long, value_enum, default_value_t = ModeArg::Auto)]
+    mode: ModeArg,
+    /// Ignore letter case (text, table, folder and sync modes)
+    #[arg(long, global = true)]
+    ignore_case: bool,
+    /// Ignore all whitespace differences (text) or collapse whitespace (table)
+    #[arg(long)]
+    ignore_whitespace: bool,
+    /// Ignore trailing whitespace at line ends (text)
+    #[arg(long)]
+    ignore_trailing_whitespace: bool,
+    /// Ignore blank lines (text)
+    #[arg(long)]
+    ignore_blank_lines: bool,
+    /// Ignore lines matching a whole-line wildcard pattern (text, repeatable), e.g. "*generated*"
+    #[arg(long = "ignore-line-pattern", value_name = "GLOB")]
+    ignore_line_patterns: Vec<String>,
+    /// Ignore lines matching a regular expression (text, repeatable), e.g. "^\d{4}-\d{2}-\d{2}"
+    #[arg(long = "ignore-line-regex", value_name = "REGEX")]
+    ignore_line_regexes: Vec<String>,
+    /// Text/folder: encoding for both inputs (auto, utf-8, utf-16le, utf-16be, gb18030, big5, shift-jis, euc-kr, windows-1252)
+    #[arg(long, value_name = "ENCODING")]
+    text_encoding: Option<String>,
+    /// Context lines around unchanged regions in the unified diff
+    #[arg(long, default_value_t = 3)]
+    context: usize,
+    /// Folder/sync: compare size and timestamp instead of reading contents
+    #[arg(short = 'q', long, global = true)]
+    quick: bool,
+    /// Folder/sync: only compare the top-level directory
+    #[arg(long, global = true)]
+    no_recursive: bool,
+    /// Folder/sync: include dot-files and dot-directories
+    #[arg(long, global = true)]
+    include_hidden: bool,
+    /// Folder/sync: exclude a glob pattern (repeatable), e.g. "*.log"
+    #[arg(long, global = true)]
+    exclude: Vec<String>,
+    /// Folder/sync: include only files matching this glob (repeatable); directories remain visible
+    #[arg(long, global = true)]
+    include: Vec<String>,
+    /// Folder/sync: pair byte-identical one-sided files and report them as renamed
+    #[arg(long, global = true)]
+    detect_renames: bool,
+    /// Table: zero-based key columns, comma separated (e.g. "0,1")
+    #[arg(long)]
+    key_columns: Option<String>,
+    /// Table: zero-based columns to compare, comma separated; every column when omitted
+    #[arg(long)]
+    compare_columns: Option<String>,
+    /// Table: ignore differences between numeric cells within this absolute tolerance (0 = exact)
+    #[arg(long, default_value_t = 0.0, value_name = "VALUE")]
+    numeric_tolerance: f64,
+    /// Table: tolerate a relative difference of this fraction, e.g. 0.01 for 1% (0 = off)
+    #[arg(long, default_value_t = 0.0, value_name = "VALUE")]
+    relative_numeric_tolerance: f64,
+    /// Table: zero-based columns that use --numeric-tolerance, comma separated; every compared column when omitted
+    #[arg(long, value_name = "COLUMNS")]
+    numeric_tolerance_columns: Option<String>,
+    /// Table: zero-based per-column absolute tolerances as COLUMN=TOLERANCE pairs, comma separated (e.g. "1=0.01,3=0.5"); overrides the global absolute tolerance for those columns
+    #[arg(long, value_name = "COLUMN=TOLERANCE")]
+    numeric_tolerance_overrides: Option<String>,
+    /// Table: zero-based per-column relative tolerances as COLUMN=FRACTION pairs, comma separated (e.g. "1=0.01,3=0.005"); overrides the relative tolerance for those columns
+    #[arg(long, value_name = "COLUMN=TOLERANCE")]
+    relative_numeric_tolerance_overrides: Option<String>,
+    /// Table: delimiter for CSV/TSV (",", ";", "|", "tab" or "\\t"); auto-detected by default; ignored for .json/.xlsx
+    #[arg(long)]
+    delimiter: Option<String>,
+    /// Table: XLSX worksheet by name or one-based position (defaults to the first sheet; only valid for .xlsx pairs)
+    #[arg(long, value_name = "SHEET")]
+    xlsx_sheet: Option<String>,
+    /// Table: first record is data, not a header
+    #[arg(long)]
+    no_header: bool,
+    /// Table: keep rows where every cell is empty (ignored by default)
+    #[arg(long)]
+    keep_empty_rows: bool,
+    /// Image: per-channel tolerance 0..=255
+    #[arg(long, default_value_t = 0)]
+    tolerance: u8,
+    /// Image: ignore alpha-channel differences
+    #[arg(long)]
+    ignore_alpha: bool,
+    /// Version: auto, semver or natural
+    #[arg(long, default_value = "auto")]
+    version_scheme: String,
+    /// Print a structured JSON report to stdout
+    #[arg(long)]
+    json: bool,
+    /// Folder or archive: list identical entries too
+    #[arg(long)]
+    all: bool,
+    /// Write a report to this path (text, md, html or json)
+    #[arg(long)]
+    report: Option<PathBuf>,
+    /// Report format: text, markdown, html, json (inferred from extension by default)
+    #[arg(long)]
+    report_format: Option<String>,
+    /// Write the unified diff to this path (text mode only; also printed as usual)
+    #[arg(long, value_name = "PATH")]
+    patch_out: Option<PathBuf>,
+}
+
+fn parse_mode(mode: ModeArg) -> Option<CompareMode> {
+    match mode {
+        ModeArg::Auto => None,
+        ModeArg::Text => Some(CompareMode::Text),
+        ModeArg::Folder => Some(CompareMode::Folder),
+        ModeArg::Archive => Some(CompareMode::Archive),
+        ModeArg::Table => Some(CompareMode::Table),
+        ModeArg::Image => Some(CompareMode::Image),
+        ModeArg::Hex => Some(CompareMode::Hex),
+        ModeArg::Mp3 => Some(CompareMode::Mp3),
+        ModeArg::Version => Some(CompareMode::Version),
+    }
+}
+
+fn looks_like_image(extension: &str) -> bool {
+    matches!(extension, "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp")
+}
+
+fn likely_text(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return true;
+    };
+    let sample = &bytes[..bytes.len().min(64 * 1024)];
+    if sample.starts_with(&[0xFF, 0xFE]) || sample.starts_with(&[0xFE, 0xFF]) {
+        return true; // UTF-16 BOM
+    }
+    if sample.contains(&0) {
+        return false;
+    }
+    std::str::from_utf8(&bytes).is_ok()
+}
+
+fn resolve_mode(explicit: ModeArg, left: &str, right: &str) -> CompareMode {
+    if let Some(mode) = parse_mode(explicit) {
+        return mode;
+    }
+    let left_path = Path::new(left);
+    let right_path = Path::new(right);
+    if left_path.is_dir() || right_path.is_dir() {
+        return CompareMode::Folder;
+    }
+    let extension = |path: &Path| {
+        path.extension()
+            .and_then(|value| value.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default()
+    };
+    let left_ext = extension(left_path);
+    let right_ext = extension(right_path);
+    if left_ext == "zip" || right_ext == "zip" {
+        return CompareMode::Archive;
+    }
+    if looks_like_image(&left_ext) || looks_like_image(&right_ext) {
+        return CompareMode::Image;
+    }
+    if left_ext == "mp3" || right_ext == "mp3" {
+        return CompareMode::Mp3;
+    }
+    if matches!(
+        left_ext.as_str(),
+        "csv" | "tsv" | "tab" | "json" | "jsonl" | "ndjson" | "xlsx"
+    ) || matches!(
+        right_ext.as_str(),
+        "csv" | "tsv" | "tab" | "json" | "jsonl" | "ndjson" | "xlsx"
+    ) {
+        return CompareMode::Table;
+    }
+    if likely_text(left_path) && likely_text(right_path) {
+        CompareMode::Text
+    } else {
+        CompareMode::Hex
+    }
+}
+
+fn parse_columns(value: &str, option: &str) -> Result<Vec<usize>> {
+    let mut columns = Vec::new();
+    for part in value.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        columns.push(
+            part.parse::<usize>()
+                .map_err(|_| Error::Message(format!("invalid column {part:?} for {option}")))?,
+        );
+    }
+    if columns.is_empty() {
+        return Err(Error::Message(format!(
+            "{option} needs at least one column"
+        )));
+    }
+    Ok(columns)
+}
+
+fn parse_tolerance_overrides(value: &str) -> Result<Vec<(usize, f64)>> {
+    parse_tolerance_overrides_for(
+        value,
+        "--numeric-tolerance-overrides",
+        "numeric tolerance override",
+    )
+}
+
+fn parse_relative_tolerance_overrides(value: &str) -> Result<Vec<(usize, f64)>> {
+    parse_tolerance_overrides_for(
+        value,
+        "--relative-numeric-tolerance-overrides",
+        "relative numeric tolerance override",
+    )
+}
+
+fn parse_tolerance_overrides_for(
+    value: &str,
+    option: &str,
+    label: &str,
+) -> Result<Vec<(usize, f64)>> {
+    let mut overrides = Vec::new();
+    for part in value.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let Some((column, tolerance)) = part.split_once('=') else {
+            return Err(Error::Message(format!(
+                "invalid tolerance override {part:?} for {option}; expected COLUMN=TOLERANCE"
+            )));
+        };
+        let column = column
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| Error::Message(format!("invalid column {column:?} for {option}")))?;
+        let tolerance = tolerance.trim().parse::<f64>().map_err(|_| {
+            Error::Message(format!(
+                "invalid tolerance {tolerance:?} for column {column}"
+            ))
+        })?;
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return Err(Error::Message(format!(
+                "{label} for column {column} must be a finite non-negative number"
+            )));
+        }
+        overrides.push((column, tolerance));
+    }
+    if overrides.is_empty() {
+        return Err(Error::Message(format!(
+            "{option} needs at least one COLUMN=TOLERANCE pair"
+        )));
+    }
+    Ok(overrides)
+}
+
+fn parse_key_columns(value: &str) -> Result<Vec<usize>> {
+    parse_columns(value, "--key-columns")
+}
+
+fn parse_delimiter(value: &str) -> Result<u8> {
+    let lower = value.to_ascii_lowercase();
+    let delimiter = match lower.as_str() {
+        "," | "comma" => b',',
+        ";" | "semicolon" => b';',
+        "|" | "pipe" => b'|',
+        "tab" | "\\t" => b'\t',
+        _ => {
+            let bytes = value.as_bytes();
+            if bytes.len() == 1 {
+                bytes[0]
+            } else {
+                return Err(Error::Message(format!(
+                    "invalid delimiter {value:?}; use a single character, tab, or \\t"
+                )));
+            }
+        }
+    };
+    Ok(delimiter)
+}
+
+fn guess_pair_delimiter(left: &str, right: &str) -> u8 {
+    let mut best = b',';
+    let mut best_count = 0_usize;
+    for candidate in [b',', b'\t', b';', b'|'] {
+        let count = [left, right]
+            .iter()
+            .filter_map(|text| text.lines().find(|line| !line.trim().is_empty()))
+            .map(|line| line.bytes().filter(|&byte| byte == candidate).count())
+            .sum::<usize>();
+        if count > best_count {
+            best_count = count;
+            best = candidate;
+        }
+    }
+    best
+}
+
+fn parse_report_format(cli: &Cli) -> Result<Option<ReportFormat>> {
+    let Some(path) = &cli.report else {
+        return Ok(None);
+    };
+    if let Some(spec) = &cli.report_format {
+        let format = match spec.trim().to_ascii_lowercase().as_str() {
+            "text" | "txt" => ReportFormat::Text,
+            "markdown" | "md" => ReportFormat::Markdown,
+            "html" | "htm" => ReportFormat::Html,
+            "json" => ReportFormat::Json,
+            other => {
+                return Err(Error::Message(format!(
+                    "unknown report format {other:?}; use text, markdown, html or json"
+                )));
+            }
+        };
+        return Ok(Some(format));
+    }
+    match ReportFormat::from_extension(path) {
+        Some(format) => Ok(Some(format)),
+        None => Err(Error::Message(format!(
+            "cannot infer report format from {}; pass --report-format",
+            path.display()
+        ))),
+    }
+}
+
+fn text_options(cli: &Cli) -> TextCompareOptions {
+    TextCompareOptions {
+        ignore_case: cli.ignore_case,
+        ignore_whitespace: cli.ignore_whitespace,
+        ignore_trailing_whitespace: cli.ignore_trailing_whitespace,
+        ignore_blank_lines: cli.ignore_blank_lines,
+        ignore_line_patterns: cli.ignore_line_patterns.clone(),
+        ignore_line_regexes: cli.ignore_line_regexes.clone(),
+        ..TextCompareOptions::default()
+    }
+}
+
+fn parse_text_encoding(value: &str) -> Result<TextEncodingChoice> {
+    let normalized = value.trim().to_ascii_lowercase().replace('_', "-");
+    match normalized.as_str() {
+        "auto" => Ok(TextEncodingChoice::Auto),
+        "utf-8" | "utf8" => Ok(TextEncodingChoice::Utf8),
+        "utf-16le" | "utf-16-le" | "utf16le" => Ok(TextEncodingChoice::Utf16Le),
+        "utf-16be" | "utf-16-be" | "utf16be" => Ok(TextEncodingChoice::Utf16Be),
+        "gb18030" | "gbk" => Ok(TextEncodingChoice::Gb18030),
+        "big5" => Ok(TextEncodingChoice::Big5),
+        "shift-jis" | "shift_jis" | "sjis" => Ok(TextEncodingChoice::ShiftJis),
+        "euc-kr" | "euckr" => Ok(TextEncodingChoice::EucKr),
+        "windows-1252" | "windows1252" | "cp1252" => Ok(TextEncodingChoice::Windows1252),
+        _ => Err(Error::Message(format!(
+            "unknown text encoding {value:?}; use auto, utf-8, utf-16le, utf-16be, gb18030, big5, shift-jis, euc-kr or windows-1252"
+        ))),
+    }
+}
+
+fn parse_scheme(value: &str) -> Result<VersionScheme> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "auto" => Ok(VersionScheme::Auto),
+        "semver" | "semantic" => Ok(VersionScheme::SemVer),
+        "natural" => Ok(VersionScheme::Natural),
+        other => Err(Error::Message(format!(
+            "unknown version scheme {other:?}; use auto, semver or natural"
+        ))),
+    }
+}
+
+struct Outcome {
+    identical: bool,
+    report: Report,
+    unified_diff: Option<String>,
+}
+
+fn run(cli: &Cli) -> Result<Outcome> {
+    if cli.context > 1000 {
+        return Err(Error::Message("--context must be at most 1000".to_owned()));
+    }
+    let left = cli
+        .left
+        .as_deref()
+        .ok_or_else(|| Error::Message("missing LEFT argument".to_owned()))?;
+    let right = cli
+        .right
+        .as_deref()
+        .ok_or_else(|| Error::Message("missing RIGHT argument".to_owned()))?;
+    let mode = resolve_mode(cli.mode, left, right);
+    validate_ignore_line_regexes(&cli.ignore_line_regexes).map_err(Error::Message)?;
+    if cli.text_encoding.is_some() && !matches!(mode, CompareMode::Text | CompareMode::Folder) {
+        return Err(Error::Message(
+            "--text-encoding is only valid for text and folder comparisons".to_owned(),
+        ));
+    }
+    let left_path = Path::new(left);
+    let right_path = Path::new(right);
+
+    match mode {
+        CompareMode::Text => {
+            let encoding = parse_text_encoding(cli.text_encoding.as_deref().unwrap_or("auto"))?;
+            let left_text = read_text_with_encoding(left_path, encoding)?;
+            let right_text = read_text_with_encoding(right_path, encoding)?;
+            let options = text_options(cli).with_encoding(encoding);
+            let comparison = compare_text_with(&left_text, &right_text, &options);
+            let report = report_from_text(left, right, &comparison);
+            let diff = unified_diff(&left_text, &right_text, left, right, cli.context);
+            Ok(Outcome {
+                identical: comparison.is_identical(),
+                report,
+                unified_diff: Some(diff),
+            })
+        }
+        CompareMode::Folder => {
+            let options = folder_options(cli)?;
+            let comparison = compare_folders(left_path, right_path, &options)?;
+            let report = report_from_folder(&comparison, !cli.all);
+            Ok(Outcome {
+                identical: comparison.is_identical(),
+                report,
+                unified_diff: None,
+            })
+        }
+        CompareMode::Archive => {
+            let comparison = compare_archives(left_path, right_path)?;
+            let report = report_from_archive(&comparison, !cli.all);
+            Ok(Outcome {
+                identical: comparison.is_identical(),
+                report,
+                unified_diff: None,
+            })
+        }
+        CompareMode::Table => {
+            let left_xlsx = is_xlsx_path(left_path);
+            let right_xlsx = is_xlsx_path(right_path);
+            if left_xlsx != right_xlsx {
+                return Err(Error::Message(
+                    "XLSX comparison requires both inputs to be .xlsx files".to_owned(),
+                ));
+            }
+            if !left_xlsx && cli.xlsx_sheet.is_some() {
+                return Err(Error::Message(
+                    "--xlsx-sheet is only valid when both inputs are .xlsx files".to_owned(),
+                ));
+            }
+            let left_json = is_json_table_path(left_path);
+            let right_json = is_json_table_path(right_path);
+            if left_json != right_json {
+                return Err(Error::Message(
+                    "JSON comparison requires both inputs to be .json, .jsonl or .ndjson files"
+                        .to_owned(),
+                ));
+            }
+            let delimiter = if left_xlsx {
+                b'\t'
+            } else {
+                let left_text = read_text(left_path)?;
+                let right_text = read_text(right_path)?;
+                match &cli.delimiter {
+                    Some(spec) => parse_delimiter(spec)?,
+                    None => guess_pair_delimiter(&left_text, &right_text),
+                }
+            };
+            let options = TableCompareOptions {
+                delimiter,
+                has_header: !cli.no_header,
+                ignore_case: cli.ignore_case,
+                ignore_whitespace: cli.ignore_whitespace,
+                key_columns: match &cli.key_columns {
+                    Some(spec) => parse_key_columns(spec)?,
+                    None => Vec::new(),
+                },
+                compare_columns: match &cli.compare_columns {
+                    Some(spec) => parse_columns(spec, "--compare-columns")?,
+                    None => Vec::new(),
+                },
+                ignore_empty_rows: !cli.keep_empty_rows,
+                numeric_tolerance: cli.numeric_tolerance,
+                relative_numeric_tolerance: cli.relative_numeric_tolerance,
+                numeric_tolerance_columns: match &cli.numeric_tolerance_columns {
+                    Some(spec) => parse_columns(spec, "--numeric-tolerance-columns")?,
+                    None => Vec::new(),
+                },
+                numeric_tolerance_overrides: match &cli.numeric_tolerance_overrides {
+                    Some(spec) => parse_tolerance_overrides(spec)?,
+                    None => Vec::new(),
+                },
+                relative_numeric_tolerance_overrides: match &cli
+                    .relative_numeric_tolerance_overrides
+                {
+                    Some(spec) => parse_relative_tolerance_overrides(spec)?,
+                    None => Vec::new(),
+                },
+                xlsx_sheet: cli.xlsx_sheet.clone().unwrap_or_default(),
+            };
+            let comparison = compare_table_files(left_path, right_path, &options)?;
+            let report = report_from_table(left, right, &comparison);
+            Ok(Outcome {
+                identical: comparison.is_identical(),
+                report,
+                unified_diff: None,
+            })
+        }
+        CompareMode::Image => {
+            let options = ImageCompareOptions {
+                tolerance: cli.tolerance,
+                ignore_alpha: cli.ignore_alpha,
+            };
+            let comparison = compare_images(left_path, right_path, &options)?;
+            let report = report_from_image(left, right, &comparison);
+            Ok(Outcome {
+                identical: comparison.is_identical(),
+                report,
+                unified_diff: None,
+            })
+        }
+        CompareMode::Hex => {
+            let comparison = hex::compare_hex_files(left_path, right_path)?;
+            let identical = comparison.is_identical();
+            let mut report =
+                Report::new("fcompare · Hex comparison").with_subtitle(format!("{left} ↔ {right}"));
+            report.push_stat(
+                "Verdict",
+                if identical {
+                    "Identical"
+                } else {
+                    "Differences found"
+                },
+            );
+            report.push_stat("Left bytes", comparison.stats.left_bytes.to_string());
+            report.push_stat("Right bytes", comparison.stats.right_bytes.to_string());
+            report.push_stat("Equal bytes", comparison.stats.equal_bytes.to_string());
+            report.push_stat(
+                "Inserted bytes",
+                comparison.stats.inserted_bytes.to_string(),
+            );
+            report.push_stat("Deleted bytes", comparison.stats.deleted_bytes.to_string());
+            report.push_stat(
+                "Replaced bytes",
+                format!(
+                    "{} → {}",
+                    comparison.stats.replaced_left_bytes, comparison.stats.replaced_right_bytes
+                ),
+            );
+            report.push_stat("Difference regions", comparison.hunks.len().to_string());
+            report.set_columns([
+                "Status",
+                "Left offset",
+                "Left hex",
+                "Right offset",
+                "Right hex",
+            ]);
+            for row in comparison
+                .rows
+                .iter()
+                .filter(|row| row.kind != fcompare_core::RowKind::Equal)
+            {
+                report.push_row(
+                    row.kind.label(),
+                    [
+                        row.kind.label().to_owned(),
+                        format!("{:#010x}", row.left_offset),
+                        hex::to_hex(&row.left),
+                        format!("{:#010x}", row.right_offset),
+                        hex::to_hex(&row.right),
+                    ],
+                );
+            }
+            Ok(Outcome {
+                identical,
+                report,
+                unified_diff: None,
+            })
+        }
+        CompareMode::Mp3 => {
+            let comparison = compare_mp3(left_path, right_path)?;
+            let report = report_from_mp3(left, right, &comparison);
+            Ok(Outcome {
+                identical: comparison.is_identical(),
+                report,
+                unified_diff: None,
+            })
+        }
+        CompareMode::Version => {
+            let scheme = parse_scheme(&cli.version_scheme)?;
+            let load_version = |argument: &str| -> Result<String> {
+                let path = Path::new(argument);
+                if path.is_file() {
+                    Ok(read_text(path)?.trim().to_owned())
+                } else {
+                    Ok(argument.to_owned())
+                }
+            };
+            let left_version = load_version(left)?;
+            let right_version = load_version(right)?;
+            let comparison = compare_versions(&left_version, &right_version, scheme)?;
+            let report = report_from_version(left, right, &comparison);
+            Ok(Outcome {
+                identical: comparison.is_equivalent(),
+                report,
+                unified_diff: None,
+            })
+        }
+    }
+}
+
+fn folder_options(cli: &Cli) -> Result<FolderOptions> {
+    Ok(FolderOptions {
+        recursive: !cli.no_recursive,
+        include_hidden: cli.include_hidden,
+        ignore_case: cli.ignore_case,
+        compare_contents: !cli.quick,
+        quick_test: cli.quick,
+        exclude: cli.exclude.clone(),
+        include: cli.include.clone(),
+        detect_renames: cli.detect_renames,
+        text_encoding: parse_text_encoding(cli.text_encoding.as_deref().unwrap_or("auto"))?,
+        ..FolderOptions::default()
+    })
+}
+
+fn backup_parent_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("FCOMPARE_CONFIG_DIR") {
+        return PathBuf::from(dir).join("backups");
+    }
+    if let Some(dir) = std::env::var_os("APPDATA") {
+        return PathBuf::from(dir).join("fcompare").join("backups");
+    }
+    if let Some(dir) = std::env::var_os("HOME") {
+        return PathBuf::from(dir)
+            .join(".config")
+            .join("fcompare")
+            .join("backups");
+    }
+    PathBuf::from(".fcompare").join("backups")
+}
+
+/// Resolve the path that `create_dir_all` would create, without creating it.
+/// Existing ancestors are canonicalized so a link inside a sync target cannot
+/// disguise the snapshot destination.
+fn path_for_creation(path: &Path) -> std::result::Result<PathBuf, String> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| format!("read current folder: {error}"))?
+            .join(path)
+    };
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    let mut current = absolute;
+    loop {
+        match std::fs::canonicalize(&current) {
+            Ok(mut resolved) => {
+                for component in missing.iter().rev() {
+                    resolved.push(component);
+                }
+                return Ok(resolved);
+            }
+            Err(_) => {
+                let Some(name) = current.file_name().map(std::ffi::OsStr::to_os_string) else {
+                    return Err(format!(
+                        "could not resolve backup folder {}",
+                        path.display()
+                    ));
+                };
+                missing.push(name);
+                if !current.pop() {
+                    return Err(format!(
+                        "could not resolve backup folder {}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// `Ok(true)` means the requested sync finished cleanly with no manual-review
+/// items and no errors. `Ok(false)` maps to exit code 1 (differences remain).
+fn run_sync(
+    cli: &Cli,
+    left: &Path,
+    right: &Path,
+    direction: SyncDirection,
+    apply: bool,
+    backup_dir: Option<&Path>,
+) -> std::result::Result<bool, String> {
+    let comparison = compare_folders(
+        left,
+        right,
+        &folder_options(cli).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| format!("could not compare folders: {error}"))?;
+    let plan = plan_sync(&comparison, direction);
+    let mut creates = 0usize;
+    let mut copies = 0usize;
+    let mut overwrites = 0usize;
+    let mut renames = 0usize;
+    let mut deletes = 0usize;
+    let mut bytes = 0u64;
+    for action in &plan.actions {
+        match action.kind {
+            fcompare_core::SyncActionKind::CreateDirectory => creates += 1,
+            fcompare_core::SyncActionKind::Copy => copies += 1,
+            fcompare_core::SyncActionKind::Overwrite => overwrites += 1,
+            fcompare_core::SyncActionKind::Rename => renames += 1,
+            fcompare_core::SyncActionKind::Delete => deletes += 1,
+        }
+        if matches!(
+            action.kind,
+            fcompare_core::SyncActionKind::Copy | fcompare_core::SyncActionKind::Overwrite
+        ) {
+            bytes = bytes.saturating_add(action.bytes);
+        }
+    }
+    let manual = plan.untouched_type_mismatches.len()
+        + plan.unresolved_differences.len()
+        + plan.renamed_differences.len();
+
+    println!(
+        "fcompare folder sync — {}",
+        if apply { "apply" } else { "dry run" }
+    );
+    println!("Left:  {}", left.display());
+    println!("Right: {}", right.display());
+    println!(
+        "Direction: {} — {}",
+        direction.label(),
+        direction.explanation()
+    );
+    println!(
+        "Plan: {copies} copy · {creates} create folder · {overwrites} overwrite · {renames} rename · {deletes} delete · {bytes} B to write"
+    );
+    for action in &plan.actions {
+        println!("  {}", action.display_line());
+    }
+    if !plan.untouched_type_mismatches.is_empty() {
+        println!(
+            "Type mismatches left untouched ({}):",
+            plan.untouched_type_mismatches.len()
+        );
+        for path in &plan.untouched_type_mismatches {
+            println!("  {path}");
+        }
+    }
+    if !plan.unresolved_differences.is_empty() {
+        println!(
+            "Equal or unknown timestamps left untouched ({}):",
+            plan.unresolved_differences.len()
+        );
+        for path in &plan.unresolved_differences {
+            println!("  {path}");
+        }
+    }
+    if !plan.renamed_differences.is_empty() {
+        println!(
+            "Renamed pairs left for manual review ({}):",
+            plan.renamed_differences.len()
+        );
+        for pair in &plan.renamed_differences {
+            println!("  {pair}");
+        }
+    }
+
+    if !apply {
+        if plan.actions.is_empty() {
+            println!("Already in sync: the plan has no write actions.");
+        } else {
+            println!(
+                "Dry run only: nothing was written. Re-run with --apply to execute this plan and take a safety snapshot first."
+            );
+        }
+        if manual > 0 {
+            println!(
+                "{manual} item(s) need manual review; they are not part of this plan and are never changed automatically."
+            );
+        }
+        return Ok(plan.actions.is_empty() && manual == 0);
+    }
+
+    if plan.actions.is_empty() {
+        println!("Nothing to apply: no write actions were planned.");
+        if manual > 0 {
+            println!("{manual} item(s) still need manual review.");
+        }
+        return Ok(manual == 0);
+    }
+
+    let targets: Vec<&Path> = match direction {
+        SyncDirection::LeftToRight => vec![right],
+        SyncDirection::RightToLeft => vec![left],
+        SyncDirection::BothWays => vec![left, right],
+    };
+    let snapshot_parent = backup_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(backup_parent_dir);
+    let resolved_parent = path_for_creation(&snapshot_parent)
+        .map_err(|error| format!("sync was not applied: {error}"))?;
+    for target in &targets {
+        let canonical_target = std::fs::canonicalize(target)
+            .map_err(|error| format!("locate sync target {}: {error}", target.display()))?;
+        if resolved_parent.starts_with(&canonical_target) {
+            return Err(format!(
+                "sync was not applied: backup folder {} must be outside the target folder {}",
+                snapshot_parent.display(),
+                target.display()
+            ));
+        }
+    }
+    if let Err(error) = std::fs::create_dir_all(&snapshot_parent) {
+        return Err(format!(
+            "could not create backup folder {}: {error}",
+            snapshot_parent.display()
+        ));
+    }
+    let (outcome, backups) = apply_sync_with_backups(&plan, &targets, &snapshot_parent)
+        .map_err(|error| format!("sync was not applied: {error}"))?;
+    println!(
+        "Sync outcome: {} copied, {} overwritten, {} renamed, {} folders created, {} files and {} folders deleted, {} B written.",
+        outcome.copied_files,
+        outcome.overwritten_files,
+        outcome.renamed_files,
+        outcome.created_directories,
+        outcome.deleted_files,
+        outcome.deleted_directories,
+        outcome.bytes_written,
+    );
+    if outcome.skipped > 0 {
+        println!(
+            "  {} already-gone or already-correct item(s) skipped.",
+            outcome.skipped
+        );
+    }
+    if !outcome.errors.is_empty() {
+        eprintln!("Sync failed with {} error(s):", outcome.errors.len());
+        for error in &outcome.errors {
+            eprintln!("  {error}");
+        }
+    }
+    if outcome.deletions_skipped {
+        println!("Deletions were skipped after an earlier operation failed.");
+    }
+    for backup in &backups {
+        println!(
+            "Safety snapshot: {} entries in {} (target: {})",
+            backup.entry_count,
+            backup.snapshot_dir.display(),
+            backup.target_root.display(),
+        );
+    }
+    if !backups.is_empty() {
+        println!(
+            "Restore with `fcompare backups` and `fcompare restore <group> [--apply]` (or the desktop Restore points dialog)."
+        );
+    }
+    if manual > 0 {
+        println!("{manual} item(s) still need manual review and were left untouched.");
+    }
+    let complete = outcome.is_ok() && !outcome.deletions_skipped && manual == 0;
+    if complete {
+        println!("Sync complete.");
+    }
+    Ok(complete)
+}
+
+fn backup_parent_for_cli(backup_dir: Option<&Path>) -> PathBuf {
+    backup_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(backup_parent_dir)
+}
+
+fn run_backups(backup_dir: Option<&Path>) -> std::result::Result<(), String> {
+    let parent = backup_parent_for_cli(backup_dir);
+    let records = list_sync_backup_records(&parent);
+    println!("Backup folder: {}", parent.display());
+    if records.is_empty() {
+        println!("No saved sync restore points.");
+        return Ok(());
+    }
+    println!(
+        "Saved sync restore points: {} (newest first)",
+        records.len()
+    );
+    for (index, record) in records.iter().enumerate() {
+        let snapshot_name = record
+            .backup
+            .snapshot_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("(snapshot)");
+        println!("[{}]", index + 1);
+        println!("  Group:    {}", record.group);
+        println!("  Created:  {} ms since Unix epoch", record.created_at_ms);
+        println!("  Target:   {}", record.backup.target_root.display());
+        println!(
+            "  Snapshot: {} ({} entries)",
+            snapshot_name, record.backup.entry_count
+        );
+        println!("  Path:     {}", record.backup.snapshot_dir.display());
+    }
+    Ok(())
+}
+
+fn resolve_restore_records(
+    records: &[SyncBackupRecord],
+    selector: &str,
+) -> std::result::Result<Vec<SyncBackupRecord>, String> {
+    let by_group: Vec<SyncBackupRecord> = records
+        .iter()
+        .filter(|record| record.group == selector)
+        .cloned()
+        .collect();
+    if !by_group.is_empty() {
+        return Ok(by_group);
+    }
+    let by_snapshot: Vec<SyncBackupRecord> = records
+        .iter()
+        .filter(|record| {
+            record
+                .backup
+                .snapshot_dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                == Some(selector)
+        })
+        .cloned()
+        .collect();
+    if !by_snapshot.is_empty() {
+        return Ok(by_snapshot);
+    }
+    Err(format!(
+        "no saved restore point matches {selector:?}; run `fcompare backups` to list sync groups and snapshot names"
+    ))
+}
+
+fn run_restore(
+    selector: &str,
+    backup_dir: Option<&Path>,
+    apply: bool,
+) -> std::result::Result<(), String> {
+    let parent = backup_parent_for_cli(backup_dir);
+    let records = list_sync_backup_records(&parent);
+    let selected = resolve_restore_records(&records, selector)?;
+    println!(
+        "fcompare restore — {}",
+        if apply { "apply" } else { "dry run" }
+    );
+    println!("Backup folder: {}", parent.display());
+    println!("Selected snapshots: {}", selected.len());
+    for record in &selected {
+        println!(
+            "  {} -> {} ({} entries)  [group {}]",
+            record.backup.snapshot_dir.display(),
+            record.backup.target_root.display(),
+            record.backup.entry_count,
+            record.group
+        );
+    }
+    if !apply {
+        println!(
+            "Dry run only: nothing was written. Re-run with --apply to replace the target folder(s) with these snapshot(s)."
+        );
+        return Ok(());
+    }
+    let backups: Vec<fcompare_core::SyncBackup> = selected
+        .iter()
+        .map(|record| record.backup.clone())
+        .collect();
+    let outcome =
+        restore_sync_backups(&backups).map_err(|error| format!("restore failed: {error}"))?;
+    println!(
+        "Restore complete: restored {} entries from {} snapshot(s).",
+        outcome.restored_entries,
+        backups.len()
+    );
+    Ok(())
+}
+
+fn text_backup_name(record: &TextBackupRecord) -> String {
+    record
+        .backup
+        .backup_path
+        .parent()
+        .and_then(|path| path.file_name())
+        .and_then(|name| name.to_str())
+        .unwrap_or("(text-backup)")
+        .to_owned()
+}
+
+fn run_text_backups(backup_dir: Option<&Path>) -> std::result::Result<(), String> {
+    let parent = backup_parent_for_cli(backup_dir);
+    let records = list_text_backup_records(&parent);
+    println!("Backup folder: {}", parent.display());
+    if records.is_empty() {
+        println!("No saved text restore points.");
+        return Ok(());
+    }
+    println!(
+        "Saved text restore points: {} (newest first)",
+        records.len()
+    );
+    for (index, record) in records.iter().enumerate() {
+        println!("[{}]", index + 1);
+        println!(
+            "  Backup:      {} ({} bytes)",
+            text_backup_name(record),
+            record.backup.original_bytes
+        );
+        println!(
+            "  Created:     {} ms since Unix epoch",
+            record.created_at_ms
+        );
+        println!("  Target:      {}", record.backup.target_path.display());
+        println!("  Safety copy: {}", record.backup.backup_path.display());
+    }
+    Ok(())
+}
+
+fn resolve_text_restore_record(
+    records: &[TextBackupRecord],
+    selector: &str,
+) -> std::result::Result<TextBackupRecord, String> {
+    if let Ok(index) = selector.parse::<usize>() {
+        if index >= 1 && index <= records.len() {
+            return Ok(records[index - 1].clone());
+        }
+        if records.is_empty() {
+            return Err(
+                "no saved text restore points were found; run `fcompare text-backups` first"
+                    .to_owned(),
+            );
+        }
+        return Err(format!(
+            "text restore point index {index} is out of range (1..={}); run `fcompare text-backups` to list indexes",
+            records.len()
+        ));
+    }
+    records
+        .iter()
+        .find(|record| text_backup_name(record) == selector)
+        .cloned()
+        .ok_or_else(|| {
+            format!(
+                "no saved text restore point matches {selector:?}; run `fcompare text-backups` to list indexes and backup names"
+            )
+        })
+}
+
+fn run_text_restore(
+    selector: &str,
+    backup_dir: Option<&Path>,
+    apply: bool,
+) -> std::result::Result<(), String> {
+    let parent = backup_parent_for_cli(backup_dir);
+    let records = list_text_backup_records(&parent);
+    let selected = resolve_text_restore_record(&records, selector)?;
+    println!(
+        "fcompare text-restore — {}",
+        if apply { "apply" } else { "dry run" }
+    );
+    println!("Backup folder: {}", parent.display());
+    println!(
+        "Selected text restore point: {}",
+        text_backup_name(&selected)
+    );
+    println!(
+        "  Created:     {} ms since Unix epoch",
+        selected.created_at_ms
+    );
+    println!("  Target:      {}", selected.backup.target_path.display());
+    println!(
+        "  Safety copy: {} ({} bytes)",
+        selected.backup.backup_path.display(),
+        selected.backup.original_bytes
+    );
+    if !apply {
+        println!(
+            "Dry run only: nothing was written. Re-run with --apply to restore these exact original bytes to the target file."
+        );
+        return Ok(());
+    }
+    restore_text_backup(&selected.backup).map_err(|error| format!("restore failed: {error}"))?;
+    println!(
+        "Restore complete: restored {} original byte(s) to {}.",
+        selected.backup.original_bytes,
+        selected.backup.target_path.display()
+    );
+    Ok(())
+}
+
+fn run_extract(
+    archive: &Path,
+    wanted: &str,
+    output: &Path,
+    force: bool,
+) -> std::result::Result<(), String> {
+    let entries = list_archive(archive)
+        .map_err(|error| format!("could not read {}: {error}", archive.display()))?;
+    let normalized = wanted.replace('\\', "/");
+    let wanted_normalized = normalized
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .trim_end_matches('/');
+    let entry = entries
+        .iter()
+        .find(|entry| entry.path.trim_end_matches('/') == wanted_normalized)
+        .ok_or_else(|| format!("entry {wanted:?} was not found in {}", archive.display()))?;
+    if entry.is_dir {
+        return Err(format!(
+            "{:?} is a directory entry; only file entries can be extracted",
+            entry.path
+        ));
+    }
+    let same_source = output == archive
+        || (output.exists()
+            && std::fs::canonicalize(output).ok() == std::fs::canonicalize(archive).ok());
+    if same_source {
+        return Err(
+            "OUTPUT must differ from ARCHIVE; refusing to overwrite the source archive".to_owned(),
+        );
+    }
+    if output.exists() && !force {
+        return Err(format!(
+            "{} already exists; pass --force to overwrite it",
+            output.display()
+        ));
+    }
+    let written = extract_archive_entry(archive, entry, output)
+        .map_err(|error| format!("could not extract {:?}: {error}", entry.path))?;
+    eprintln!(
+        "fcompare: extracted {:?} → {} ({} bytes)",
+        entry.path,
+        output.display(),
+        written
+    );
+    Ok(())
+}
+
+fn run_extract_all(archive: &Path, output_dir: &Path) -> std::result::Result<(), String> {
+    let outcome = extract_archive_all(archive, output_dir).map_err(|error| {
+        format!(
+            "could not extract all entries of {} into {}: {error}",
+            archive.display(),
+            output_dir.display()
+        )
+    })?;
+    eprintln!(
+        "fcompare: extracted {} files and {} folders ({} bytes) → {}",
+        outcome.files,
+        outcome.directories,
+        outcome.bytes,
+        output_dir.display()
+    );
+    Ok(())
+}
+
+fn run_patch(
+    target: &Path,
+    patch_path: &Path,
+    output: Option<&Path>,
+    in_place: bool,
+    force: bool,
+) -> std::result::Result<(), String> {
+    let original = read_text(target)
+        .map_err(|error| format!("could not read {}: {error}", target.display()))?;
+    let patch = std::fs::read_to_string(patch_path)
+        .map_err(|error| format!("could not read {}: {error}", patch_path.display()))?;
+    let outcome = apply_unified_patch(&original, &patch).map_err(|error| {
+        format!(
+            "could not apply {} to {}: {error}",
+            patch_path.display(),
+            target.display()
+        )
+    })?;
+    let stats = outcome.stats;
+    let totals = format!(
+        "{} hunk{}, +{} added, -{} removed, {} context line{}",
+        stats.hunks,
+        if stats.hunks == 1 { "" } else { "s" },
+        stats.added_lines,
+        stats.removed_lines,
+        stats.context_lines,
+        if stats.context_lines == 1 { "" } else { "s" }
+    );
+
+    if in_place {
+        let backup =
+            write_text_preserving_encoding_with_backup(target, &outcome.text, &backup_parent_dir())
+                .map_err(|error| format!("could not patch {}: {error}", target.display()))?;
+        eprintln!(
+            "fcompare: patched {} in place ({totals}); safety copy: {}",
+            target.display(),
+            backup.backup_path.display()
+        );
+    } else if let Some(output) = output {
+        if output == target {
+            return Err(
+                "--output must differ from TARGET; use --in-place to update the target".to_owned(),
+            );
+        }
+        if output.exists() && !force {
+            return Err(format!(
+                "{} already exists; pass --force to overwrite it",
+                output.display()
+            ));
+        }
+        if let Some(parent) = output.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+        }
+        std::fs::write(output, outcome.text.as_bytes())
+            .map_err(|error| format!("could not write {}: {error}", output.display()))?;
+        eprintln!(
+            "fcompare: patched {} → {} ({totals})",
+            target.display(),
+            output.display()
+        );
+    } else {
+        print!("{}", outcome.text);
+        eprintln!("fcompare: patch applies cleanly ({totals}); patched text printed to stdout");
+    }
+    Ok(())
+}
+
+fn run_merge(
+    base_path: &Path,
+    left_path: &Path,
+    right_path: &Path,
+    output: Option<&Path>,
+    force: bool,
+) -> std::result::Result<bool, String> {
+    let base = read_text(base_path)
+        .map_err(|error| format!("could not read {}: {error}", base_path.display()))?;
+    let left = read_text(left_path)
+        .map_err(|error| format!("could not read {}: {error}", left_path.display()))?;
+    let right = read_text(right_path)
+        .map_err(|error| format!("could not read {}: {error}", right_path.display()))?;
+    let result = merge::merge_three_way(&base, &left, &right);
+    let clean = result.is_clean();
+    let summary = if clean {
+        "clean three-way merge".to_owned()
+    } else if result.conflicts == 1 {
+        "1 conflict remains".to_owned()
+    } else {
+        format!("{} conflicts remain", result.conflicts)
+    };
+
+    if let Some(output) = output {
+        if output.exists() && !force {
+            return Err(format!(
+                "{} already exists; pass --force to overwrite it",
+                output.display()
+            ));
+        }
+        if let Some(parent) = output.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+        }
+        std::fs::write(output, result.text.as_bytes())
+            .map_err(|error| format!("could not write {}: {error}", output.display()))?;
+        eprintln!(
+            "fcompare: merged {} + {} against {} → {} ({summary})",
+            left_path.display(),
+            right_path.display(),
+            base_path.display(),
+            output.display()
+        );
+    } else {
+        print!("{}", result.text);
+        eprintln!("fcompare: {summary}; merged text printed to stdout");
+    }
+    Ok(clean)
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    if let Some(Command::Merge {
+        base,
+        left,
+        right,
+        output,
+        force,
+    }) = &cli.command
+    {
+        return match run_merge(base, left, right, output.as_deref(), *force) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::from(1),
+            Err(message) => {
+                eprintln!("fcompare: {message}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    if let Some(Command::Patch {
+        target,
+        patch,
+        output,
+        in_place,
+        force,
+    }) = &cli.command
+    {
+        return match run_patch(target, patch, output.as_deref(), *in_place, *force) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("fcompare: {message}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    if let Some(Command::Extract {
+        archive,
+        entry,
+        output,
+        force,
+    }) = &cli.command
+    {
+        return match run_extract(archive, entry, output, *force) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("fcompare: {message}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    if let Some(Command::ExtractAll {
+        archive,
+        output_dir,
+    }) = &cli.command
+    {
+        return match run_extract_all(archive, output_dir) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("fcompare: {message}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    if let Some(Command::Sync {
+        left,
+        right,
+        direction,
+        apply,
+        backup_dir,
+    }) = &cli.command
+    {
+        return match run_sync(
+            &cli,
+            left,
+            right,
+            (*direction).into(),
+            *apply,
+            backup_dir.as_deref(),
+        ) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::from(1),
+            Err(message) => {
+                eprintln!("fcompare: {message}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    if let Some(Command::Backups { backup_dir }) = &cli.command {
+        return match run_backups(backup_dir.as_deref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("fcompare: {message}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    if let Some(Command::Restore {
+        selector,
+        backup_dir,
+        apply,
+    }) = &cli.command
+    {
+        return match run_restore(selector, backup_dir.as_deref(), *apply) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("fcompare: {message}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    if let Some(Command::TextBackups { backup_dir }) = &cli.command {
+        return match run_text_backups(backup_dir.as_deref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("fcompare: {message}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    if let Some(Command::TextRestore {
+        selector,
+        backup_dir,
+        apply,
+    }) = &cli.command
+    {
+        return match run_text_restore(selector, backup_dir.as_deref(), *apply) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("fcompare: {message}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    match run(&cli) {
+        Ok(outcome) => {
+            if let Some(report_path) = &cli.report {
+                let format = match parse_report_format(&cli) {
+                    Ok(Some(format)) => format,
+                    Ok(None) => ReportFormat::Text,
+                    Err(error) => {
+                        eprintln!("fcompare: {error}");
+                        return ExitCode::from(2);
+                    }
+                };
+                if let Err(error) = write_report(report_path, &outcome.report, format) {
+                    eprintln!("fcompare: {error}");
+                    return ExitCode::from(2);
+                }
+            }
+            if let Some(patch_path) = &cli.patch_out {
+                match &outcome.unified_diff {
+                    Some(diff) => {
+                        if let Err(error) = std::fs::write(patch_path, diff) {
+                            eprintln!(
+                                "fcompare: could not write {}: {error}",
+                                patch_path.display()
+                            );
+                            return ExitCode::from(2);
+                        }
+                        eprintln!("fcompare: unified diff written to {}", patch_path.display());
+                    }
+                    None => {
+                        eprintln!("fcompare: --patch-out is only available for text comparisons");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            if cli.json {
+                match outcome.report.render(ReportFormat::Json) {
+                    Ok(json) => println!("{json}"),
+                    Err(error) => {
+                        eprintln!("fcompare: {error}");
+                        return ExitCode::from(2);
+                    }
+                }
+            } else if let Some(diff) = outcome.unified_diff {
+                if outcome.identical {
+                    println!(
+                        "Files are identical: {} and {}",
+                        cli.left.as_deref().unwrap_or_default(),
+                        cli.right.as_deref().unwrap_or_default()
+                    );
+                } else {
+                    print!("{diff}");
+                }
+            } else {
+                print!("{}", outcome.report.render_text());
+                if cli.report.is_some() {
+                    println!(
+                        "\nReport written to {}",
+                        cli.report.as_deref().unwrap_or(Path::new("")).display()
+                    );
+                }
+            }
+            if outcome.identical {
+                ExitCode::from(0)
+            } else {
+                ExitCode::from(1)
+            }
+        }
+        Err(error) => {
+            eprintln!("fcompare: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn unused_imports_guard() {
+    let _ = compare_table_files;
+    let _ = report_from_table;
+    let _ = merge::merge_three_way;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_lists_accept_spaces_and_reject_junk() {
+        assert_eq!(parse_key_columns(" 0 , 2 ").unwrap(), vec![0, 2]);
+        assert_eq!(
+            parse_columns("0, 2,3", "--compare-columns").unwrap(),
+            vec![0, 2, 3]
+        );
+        assert!(parse_columns("0,x", "--compare-columns").is_err());
+        assert!(parse_columns(" , ", "--compare-columns").is_err());
+    }
+
+    #[test]
+    fn table_flags_parse_into_compare_columns_and_keep_empty_rows() {
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "table",
+            "--compare-columns",
+            "0,2",
+            "--keep-empty-rows",
+            "left.csv",
+            "right.csv",
+        ])
+        .expect("table flags should parse");
+        assert_eq!(cli.compare_columns.as_deref(), Some("0,2"));
+        assert!(cli.keep_empty_rows);
+    }
+
+    #[test]
+    fn text_encoding_option_parses_known_names_and_rejects_unknown() {
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "--text-encoding",
+            "gbk",
+            "left.txt",
+            "right.txt",
+        ])
+        .expect("text encoding flag should parse");
+        assert_eq!(cli.text_encoding.as_deref(), Some("gbk"));
+        assert_eq!(
+            parse_text_encoding("gbk").unwrap(),
+            TextEncodingChoice::Gb18030
+        );
+        assert_eq!(
+            parse_text_encoding("Shift_JIS").unwrap(),
+            TextEncodingChoice::ShiftJis
+        );
+        assert!(parse_text_encoding("latin-9").is_err());
+    }
+
+    #[test]
+    fn table_flags_default_to_all_columns_and_skip_empty_rows() {
+        let cli = Cli::try_parse_from(["fcompare", "--mode", "table", "left.csv", "right.csv"])
+            .expect("table defaults should parse");
+        assert!(cli.compare_columns.is_none());
+        assert!(!cli.keep_empty_rows);
+        assert_eq!(cli.numeric_tolerance, 0.0);
+        assert_eq!(cli.relative_numeric_tolerance, 0.0);
+    }
+
+    #[test]
+    fn numeric_tolerance_table_flag_parses() {
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "table",
+            "--numeric-tolerance",
+            "0.005",
+            "left.csv",
+            "right.csv",
+        ])
+        .expect("numeric tolerance should parse");
+        assert_eq!(cli.numeric_tolerance, 0.005);
+    }
+
+    #[test]
+    fn numeric_tolerance_columns_table_flag_parses() {
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "table",
+            "--numeric-tolerance",
+            "0.01",
+            "--numeric-tolerance-columns",
+            "1,3",
+            "left.csv",
+            "right.csv",
+        ])
+        .expect("numeric tolerance columns should parse");
+        assert_eq!(cli.numeric_tolerance_columns.as_deref(), Some("1,3"));
+        assert_eq!(
+            parse_columns(
+                cli.numeric_tolerance_columns.as_deref().unwrap(),
+                "--numeric-tolerance-columns"
+            )
+            .unwrap(),
+            vec![1, 3]
+        );
+    }
+
+    #[test]
+    fn relative_numeric_tolerance_table_flag_parses() {
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "table",
+            "--relative-numeric-tolerance",
+            "0.01",
+            "left.csv",
+            "right.csv",
+        ])
+        .expect("relative numeric tolerance should parse");
+        assert_eq!(cli.relative_numeric_tolerance, 0.01);
+    }
+
+    #[test]
+    fn numeric_tolerance_overrides_table_flag_parses() {
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "table",
+            "--numeric-tolerance-overrides",
+            "1=0.01, 3=0.5",
+            "left.csv",
+            "right.csv",
+        ])
+        .expect("numeric tolerance overrides should parse");
+        assert_eq!(
+            cli.numeric_tolerance_overrides.as_deref(),
+            Some("1=0.01, 3=0.5")
+        );
+        assert_eq!(
+            parse_tolerance_overrides(cli.numeric_tolerance_overrides.as_deref().unwrap()).unwrap(),
+            vec![(1, 0.01), (3, 0.5)]
+        );
+    }
+
+    #[test]
+    fn numeric_tolerance_overrides_reject_invalid_specs() {
+        for bad in [
+            "1", "x=0.1", "1=nope", "1=-0.5", "1=NaN", "1=inf", "", " , ",
+        ] {
+            assert!(
+                parse_tolerance_overrides(bad).is_err(),
+                "expected {bad:?} to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn relative_numeric_tolerance_overrides_table_flag_parses() {
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "table",
+            "--relative-numeric-tolerance-overrides",
+            "1=0.01, 3=0.005",
+            "left.csv",
+            "right.csv",
+        ])
+        .expect("relative numeric tolerance overrides should parse");
+        assert_eq!(
+            cli.relative_numeric_tolerance_overrides.as_deref(),
+            Some("1=0.01, 3=0.005")
+        );
+        assert_eq!(
+            parse_relative_tolerance_overrides(
+                cli.relative_numeric_tolerance_overrides.as_deref().unwrap()
+            )
+            .unwrap(),
+            vec![(1, 0.01), (3, 0.005)]
+        );
+    }
+
+    #[test]
+    fn relative_numeric_tolerance_overrides_reject_invalid_specs() {
+        for bad in [
+            "1", "x=0.1", "1=nope", "1=-0.5", "1=NaN", "1=inf", "", " , ",
+        ] {
+            assert!(
+                parse_relative_tolerance_overrides(bad).is_err(),
+                "expected {bad:?} to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_mode_recognizes_json_table_extensions() {
+        for extension in ["json", "jsonl", "ndjson"] {
+            assert!(matches!(
+                resolve_mode(
+                    ModeArg::Auto,
+                    &format!("left.{extension}"),
+                    &format!("right.{extension}")
+                ),
+                CompareMode::Table
+            ));
+        }
+    }
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock should be after the epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "fcompare-cli-{name}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch folder should be created");
+        dir
+    }
+
+    #[test]
+    fn merge_command_parses_three_inputs_and_output() {
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "merge",
+            "base.txt",
+            "left.txt",
+            "right.txt",
+            "--output",
+            "merged.txt",
+            "--force",
+        ])
+        .expect("merge command should parse");
+        match cli.command {
+            Some(Command::Merge {
+                base,
+                left,
+                right,
+                output,
+                force,
+            }) => {
+                assert_eq!(base, PathBuf::from("base.txt"));
+                assert_eq!(left, PathBuf::from("left.txt"));
+                assert_eq!(right, PathBuf::from("right.txt"));
+                assert_eq!(output, Some(PathBuf::from("merged.txt")));
+                assert!(force);
+            }
+            other => panic!("expected Merge command, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn merge_command_needs_all_three_files() {
+        assert!(Cli::try_parse_from(["fcompare", "merge", "base.txt", "left.txt"]).is_err());
+    }
+
+    #[test]
+    fn merge_cli_reports_clean_and_conflicted_results_and_guards_overwrite() {
+        let dir = scratch_dir("merge");
+        let base = dir.join("base.txt");
+        let left = dir.join("left.txt");
+        let right = dir.join("right.txt");
+        let output = dir.join("out").join("merged.txt");
+        std::fs::write(&base, "theme=light\nfont=Inter\n").unwrap();
+        std::fs::write(&left, "theme=dark\nfont=Inter\n").unwrap();
+        std::fs::write(&right, "theme=light\nfont=Inter\nshortcuts=true\n").unwrap();
+
+        assert!(run_merge(&base, &left, &right, Some(&output), false).unwrap());
+        let merged = std::fs::read_to_string(&output).unwrap();
+        assert_eq!(merged, "theme=dark\nfont=Inter\nshortcuts=true\n");
+
+        let error = run_merge(&base, &left, &right, Some(&output), false).unwrap_err();
+        assert!(error.contains("already exists"), "{error}");
+        assert!(run_merge(&base, &left, &right, Some(&output), true).unwrap());
+
+        std::fs::write(&right, "theme=dim\nfont=Inter\n").unwrap();
+        let conflict_output = dir.join("conflicted.txt");
+        assert!(!run_merge(&base, &left, &right, Some(&conflict_output), false).unwrap());
+        let conflicted = std::fs::read_to_string(&conflict_output).unwrap();
+        assert!(conflicted.contains("<<<<<<< LEFT"), "{conflicted}");
+        assert!(conflicted.contains(">>>>>>> RIGHT"), "{conflicted}");
+    }
+
+    #[test]
+    fn sync_command_parses_direction_apply_backup_and_global_filters() {
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "sync",
+            "left",
+            "right",
+            "--direction",
+            "both-ways",
+            "--apply",
+            "--backup-dir",
+            "snapshots",
+            "--exclude",
+            "*.tmp",
+            "--include",
+            "*.rs",
+            "--no-recursive",
+        ])
+        .expect("sync command and global folder filters should parse");
+        assert_eq!(cli.exclude, ["*.tmp"]);
+        assert_eq!(cli.include, ["*.rs"]);
+        assert!(cli.no_recursive);
+        match cli.command {
+            Some(Command::Sync {
+                left,
+                right,
+                direction,
+                apply,
+                backup_dir,
+            }) => {
+                assert_eq!(left, PathBuf::from("left"));
+                assert_eq!(right, PathBuf::from("right"));
+                assert_eq!(direction, SyncDirectionArg::BothWays);
+                assert!(apply);
+                assert_eq!(backup_dir, Some(PathBuf::from("snapshots")));
+            }
+            other => panic!("expected Sync command, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sync_cli_dry_run_apply_backup_and_second_run() {
+        let dir = scratch_dir("sync");
+        let left = dir.join("left");
+        let right = dir.join("right");
+        let backup_dir = dir.join("backups");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::create_dir_all(&right).unwrap();
+        std::fs::write(left.join("same.txt"), "same\n").unwrap();
+        std::fs::write(right.join("same.txt"), "same\n").unwrap();
+        std::fs::write(left.join("new.txt"), "new payload\n").unwrap();
+        std::fs::write(right.join("obsolete.txt"), "old payload\n").unwrap();
+
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "sync",
+            left.to_str().unwrap(),
+            right.to_str().unwrap(),
+        ])
+        .expect("sync command should parse");
+        let direction = match &cli.command {
+            Some(Command::Sync { direction, .. }) => (*direction).into(),
+            other => panic!("expected Sync command, got {other:?}"),
+        };
+        assert_eq!(direction, SyncDirection::LeftToRight);
+        let dry_ok = run_sync(&cli, &left, &right, direction, false, None).unwrap();
+        assert!(
+            !dry_ok,
+            "a dry run with pending actions reports exit code 1"
+        );
+        assert!(right.join("obsolete.txt").is_file());
+        assert!(!right.join("new.txt").exists());
+        assert!(!backup_dir.exists());
+
+        let apply_cli = Cli::try_parse_from([
+            "fcompare",
+            "sync",
+            left.to_str().unwrap(),
+            right.to_str().unwrap(),
+            "--apply",
+            "--backup-dir",
+            backup_dir.to_str().unwrap(),
+        ])
+        .expect("sync apply command should parse");
+        let direction = match &apply_cli.command {
+            Some(Command::Sync { direction, .. }) => (*direction).into(),
+            other => panic!("expected Sync command, got {other:?}"),
+        };
+        assert!(
+            run_sync(
+                &apply_cli,
+                &left,
+                &right,
+                direction,
+                true,
+                Some(&backup_dir)
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            std::fs::read_to_string(right.join("new.txt")).unwrap(),
+            "new payload\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(right.join("same.txt")).unwrap(),
+            "same\n"
+        );
+        assert!(!right.join("obsolete.txt").exists());
+        let records = fcompare_core::list_sync_backup_records(&backup_dir);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].backup.entry_count, 2);
+        assert_eq!(
+            std::fs::read_to_string(records[0].backup.snapshot_dir.join("obsolete.txt")).unwrap(),
+            "old payload\n"
+        );
+        assert!(records[0].backup.snapshot_dir.is_dir());
+
+        let second = run_sync(
+            &apply_cli,
+            &left,
+            &right,
+            direction,
+            true,
+            Some(&backup_dir),
+        );
+        assert!(second.unwrap());
+        assert_eq!(
+            fcompare_core::list_sync_backup_records(&backup_dir).len(),
+            1,
+            "an already-synchronized pair takes no new snapshot"
+        );
+    }
+
+    #[test]
+    fn sync_cli_refuses_a_backup_folder_inside_the_target() {
+        let dir = scratch_dir("sync-backup-inside");
+        let left = dir.join("left");
+        let right = dir.join("right");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::create_dir_all(&right).unwrap();
+        std::fs::write(left.join("new.txt"), "payload").unwrap();
+        let unsafe_backup = right.join("snapshots");
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "sync",
+            left.to_str().unwrap(),
+            right.to_str().unwrap(),
+            "--apply",
+            "--backup-dir",
+            unsafe_backup.to_str().unwrap(),
+        ])
+        .unwrap();
+        let error = run_sync(
+            &cli,
+            &left,
+            &right,
+            SyncDirection::LeftToRight,
+            true,
+            Some(&unsafe_backup),
+        )
+        .unwrap_err();
+        assert!(error.contains("must be outside"), "{error}");
+        assert!(
+            !unsafe_backup.exists(),
+            "the invalid backup dir must not be created"
+        );
+        assert!(
+            !right.join("new.txt").exists(),
+            "no target write may happen"
+        );
+    }
+
+    #[test]
+    fn backups_and_restore_commands_parse_backup_dir_selector_and_apply() {
+        let list = Cli::try_parse_from(["fcompare", "backups", "--backup-dir", "snapshots"])
+            .expect("backups command should parse");
+        match list.command {
+            Some(Command::Backups { backup_dir }) => {
+                assert_eq!(backup_dir.as_deref(), Some(Path::new("snapshots")));
+            }
+            other => panic!("expected Backups command, got {other:?}"),
+        }
+        let restore = Cli::try_parse_from([
+            "fcompare",
+            "restore",
+            "group-123",
+            "--backup-dir",
+            "snapshots",
+            "--apply",
+        ])
+        .expect("restore command should parse");
+        match restore.command {
+            Some(Command::Restore {
+                selector,
+                backup_dir,
+                apply,
+            }) => {
+                assert_eq!(selector, "group-123");
+                assert_eq!(backup_dir.as_deref(), Some(Path::new("snapshots")));
+                assert!(apply);
+            }
+            other => panic!("expected Restore command, got {other:?}"),
+        }
+        assert!(Cli::try_parse_from(["fcompare", "restore"]).is_err());
+    }
+
+    #[test]
+    fn restore_cli_previews_and_restores_by_group_and_snapshot_name() {
+        let dir = scratch_dir("restore-cli");
+        let left = dir.join("left");
+        let right = dir.join("right");
+        let backup_dir = dir.join("backups");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::create_dir_all(&right).unwrap();
+        std::fs::write(left.join("new.txt"), "new payload\n").unwrap();
+        std::fs::write(right.join("old.txt"), "old payload\n").unwrap();
+
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "sync",
+            left.to_str().unwrap(),
+            right.to_str().unwrap(),
+            "--apply",
+            "--backup-dir",
+            backup_dir.to_str().unwrap(),
+        ])
+        .expect("sync command should parse");
+        let direction = match &cli.command {
+            Some(Command::Sync { direction, .. }) => (*direction).into(),
+            other => panic!("expected Sync command, got {other:?}"),
+        };
+        assert!(run_sync(&cli, &left, &right, direction, true, Some(&backup_dir)).unwrap());
+        let records = fcompare_core::list_sync_backup_records(&backup_dir);
+        assert_eq!(records.len(), 1);
+        let group = records[0].group.clone();
+        let snapshot_name = records[0]
+            .backup
+            .snapshot_dir
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            std::fs::read_to_string(right.join("new.txt")).unwrap(),
+            "new payload\n"
+        );
+        assert!(!right.join("old.txt").exists());
+
+        run_backups(Some(&backup_dir)).unwrap();
+        run_restore(&group, Some(&backup_dir), false).unwrap();
+        assert!(
+            right.join("new.txt").exists() && !right.join("old.txt").exists(),
+            "dry-run restore must not touch the target"
+        );
+
+        run_restore(&group, Some(&backup_dir), true).unwrap();
+        assert!(!right.join("new.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(right.join("old.txt")).unwrap(),
+            "old payload\n"
+        );
+        assert_eq!(
+            fcompare_core::list_sync_backup_records(&backup_dir).len(),
+            1
+        );
+
+        run_restore(&snapshot_name, Some(&backup_dir), true).unwrap();
+        assert!(!right.join("new.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(right.join("old.txt")).unwrap(),
+            "old payload\n"
+        );
+        let error = run_restore("no-such-restore-group", Some(&backup_dir), true).unwrap_err();
+        assert!(error.contains("no saved restore point matches"), "{error}");
+    }
+
+    #[test]
+    fn restore_cli_group_restores_both_snapshots_of_a_two_way_sync() {
+        let dir = scratch_dir("restore-cli-both");
+        let left = dir.join("left");
+        let right = dir.join("right");
+        let backup_dir = dir.join("backups");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::create_dir_all(&right).unwrap();
+        std::fs::write(left.join("lonly.txt"), "left only\n").unwrap();
+        std::fs::write(right.join("ronly.txt"), "right only\n").unwrap();
+
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "sync",
+            left.to_str().unwrap(),
+            right.to_str().unwrap(),
+            "--direction",
+            "both-ways",
+            "--apply",
+            "--backup-dir",
+            backup_dir.to_str().unwrap(),
+        ])
+        .unwrap();
+        let direction = match &cli.command {
+            Some(Command::Sync { direction, .. }) => (*direction).into(),
+            other => panic!("expected Sync command, got {other:?}"),
+        };
+        assert!(run_sync(&cli, &left, &right, direction, true, Some(&backup_dir)).unwrap());
+        let records = fcompare_core::list_sync_backup_records(&backup_dir);
+        assert_eq!(
+            records.len(),
+            2,
+            "a two-way sync makes one snapshot per root"
+        );
+        assert_eq!(records[0].group, records[1].group);
+        let group = records[0].group.clone();
+        assert!(left.join("ronly.txt").exists() && right.join("lonly.txt").exists());
+
+        run_restore(&group, Some(&backup_dir), true).unwrap();
+        assert!(left.join("lonly.txt").exists());
+        assert!(!left.join("ronly.txt").exists());
+        assert!(right.join("ronly.txt").exists());
+        assert!(!right.join("lonly.txt").exists());
+        assert_eq!(
+            fcompare_core::list_sync_backup_records(&backup_dir).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn text_backup_commands_parse_backup_dir_selector_and_apply() {
+        let list = Cli::try_parse_from(["fcompare", "text-backups", "--backup-dir", "snapshots"])
+            .expect("text-backups command should parse");
+        match list.command {
+            Some(Command::TextBackups { backup_dir }) => {
+                assert_eq!(backup_dir.as_deref(), Some(Path::new("snapshots")));
+            }
+            other => panic!("expected TextBackups command, got {other:?}"),
+        }
+        let restore = Cli::try_parse_from([
+            "fcompare",
+            "text-restore",
+            "2",
+            "--backup-dir",
+            "snapshots",
+            "--apply",
+        ])
+        .expect("text-restore command should parse");
+        match restore.command {
+            Some(Command::TextRestore {
+                selector,
+                backup_dir,
+                apply,
+            }) => {
+                assert_eq!(selector, "2");
+                assert_eq!(backup_dir.as_deref(), Some(Path::new("snapshots")));
+                assert!(apply);
+            }
+            other => panic!("expected TextRestore command, got {other:?}"),
+        }
+        assert!(Cli::try_parse_from(["fcompare", "text-restore"]).is_err());
+    }
+
+    #[test]
+    fn text_restore_cli_previews_and_restores_by_index_and_backup_name() {
+        let dir = scratch_dir("text-restore-cli");
+        let backup_dir = dir.join("backups");
+        let target = dir.join("note.txt");
+        std::fs::write(&target, "original\n").unwrap();
+        let backup =
+            write_text_preserving_encoding_with_backup(&target, "edited\n", &backup_dir).unwrap();
+        let backup_name = backup
+            .backup_path
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "edited\n");
+
+        run_text_backups(Some(&backup_dir)).unwrap();
+        run_text_restore("1", Some(&backup_dir), false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "edited\n",
+            "dry-run text restore must not touch the target"
+        );
+
+        run_text_restore(&backup_name, Some(&backup_dir), true).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "original\n");
+        assert_eq!(list_text_backup_records(&backup_dir).len(), 1);
+
+        let error = run_text_restore("no-such-text-backup", Some(&backup_dir), true).unwrap_err();
+        assert!(
+            error.contains("no saved text restore point matches"),
+            "{error}"
+        );
+        let error = run_text_restore("99", Some(&backup_dir), true).unwrap_err();
+        assert!(error.contains("out of range"), "{error}");
+    }
+
+    #[test]
+    fn ignore_line_regex_option_is_repeatable_and_validated() {
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "--ignore-line-regex",
+            r"^Generated \d+$",
+            "--ignore-line-regex",
+            r"timestamp=\d+",
+            "left.txt",
+            "right.txt",
+        ])
+        .expect("ignore-line-regex should be repeatable");
+        assert_eq!(cli.ignore_line_regexes.len(), 2);
+        assert_eq!(
+            text_options(&cli).ignore_line_regexes,
+            cli.ignore_line_regexes
+        );
+        let error = validate_ignore_line_regexes(&["(".to_owned()]).unwrap_err();
+        assert!(error.contains("invalid ignore line regex"), "{error}");
+    }
+
+    #[test]
+    fn folder_text_encoding_option_is_forwarded_to_folder_options() {
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "folder",
+            "--text-encoding",
+            "utf-16le",
+            "left",
+            "right",
+        ])
+        .expect("folder text encoding should parse");
+        let options = folder_options(&cli).unwrap();
+        assert_eq!(options.text_encoding, TextEncodingChoice::Utf16Le);
+    }
+}
