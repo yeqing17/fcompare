@@ -27,11 +27,13 @@ pub struct Id3Tags {
     pub year: Option<String>,
     pub genre: Option<String>,
     pub composer: Option<String>,
+    /// Summary of the first embedded APIC (v2.3/v2.4) or PIC (v2.2) picture.
+    pub picture: Option<String>,
 }
 
 impl Id3Tags {
     /// Ordered labels and values used by both tag comparison and the MP3 view.
-    pub fn fields(&self) -> [(&'static str, Option<&str>); 9] {
+    pub fn fields(&self) -> [(&'static str, Option<&str>); 10] {
         [
             ("ID3 title", self.title.as_deref()),
             ("ID3 artist", self.artist.as_deref()),
@@ -42,6 +44,7 @@ impl Id3Tags {
             ("ID3 year", self.year.as_deref()),
             ("ID3 genre", self.genre.as_deref()),
             ("ID3 composer", self.composer.as_deref()),
+            ("ID3 picture", self.picture.as_deref()),
         ]
     }
 
@@ -414,6 +417,120 @@ fn id3_field_slot<'a>(tags: &'a mut Id3Tags, frame_id: &str) -> Option<&'a mut O
     }
 }
 
+fn id3_picture_kind(picture_type: u8) -> &'static str {
+    match picture_type {
+        0x00 => "Other",
+        0x01 => "32×32 file icon",
+        0x02 => "Other file icon",
+        0x03 => "Front cover",
+        0x04 => "Back cover",
+        0x05 => "Leaflet page",
+        0x06 => "Media",
+        0x07 => "Lead artist",
+        0x08 => "Artist",
+        0x09 => "Conductor",
+        0x0A => "Band",
+        0x0B => "Composer",
+        0x0C => "Lyricist",
+        0x0D => "Recording location",
+        0x0E => "During recording",
+        0x0F => "During performance",
+        0x10 => "Video screen capture",
+        0x11 => "Illustration",
+        0x12 => "Band logo",
+        0x13 => "Publisher logo",
+        _ => "Unknown picture type",
+    }
+}
+
+/// Number of bytes occupied by an ID3 description including its terminator.
+fn id3_description_length(bytes: &[u8], encoding: u8) -> Option<usize> {
+    if matches!(encoding, 1 | 2) {
+        let mut position = 0_usize;
+        while position + 1 < bytes.len() {
+            if bytes[position] == 0 && bytes[position + 1] == 0 {
+                return Some(position + 2);
+            }
+            position += 2;
+        }
+        (!bytes.is_empty()).then_some(bytes.len())
+    } else {
+        bytes
+            .iter()
+            .position(|byte| *byte == 0)
+            .map(|position| position + 1)
+            .or(Some(bytes.len()))
+    }
+}
+
+/// Parses the payload of an ID3v2.2 PIC or ID3v2.3/2.4 APIC frame into a
+/// compact comparison label. Only the first picture of a tag is retained.
+fn decode_id3_picture(payload: &[u8], major: u8) -> Option<String> {
+    let (&encoding, rest) = payload.split_first()?;
+    if encoding > 3 {
+        return None;
+    }
+    let (mime, rest) = if major == 2 {
+        if rest.len() < 4 {
+            return None;
+        }
+        let format = &rest[..3];
+        let mime = match format {
+            b"JPG" => "image/jpeg".to_owned(),
+            b"PNG" => "image/png".to_owned(),
+            b"GIF" => "image/gif".to_owned(),
+            b"BMP" => "image/bmp".to_owned(),
+            other => {
+                let label = String::from_utf8_lossy(other).trim().to_ascii_lowercase();
+                if label.is_empty() {
+                    "application/octet-stream".to_owned()
+                } else {
+                    label
+                }
+            }
+        };
+        (mime, &rest[3..])
+    } else {
+        let separator = rest.iter().position(|byte| *byte == 0)?;
+        let label = String::from_utf8_lossy(&rest[..separator])
+            .trim()
+            .to_ascii_lowercase();
+        let mime = if label.is_empty() {
+            "application/octet-stream".to_owned()
+        } else {
+            label
+        };
+        (mime, &rest[separator + 1..])
+    };
+    let (&picture_type, rest) = rest.split_first()?;
+    let description_length = id3_description_length(rest, encoding)?;
+    if description_length > rest.len() {
+        return None;
+    }
+    let description = decode_id3_string(&rest[..description_length], encoding);
+    let data = &rest[description_length..];
+    if data.is_empty() {
+        return None;
+    }
+    let dimensions = image::ImageReader::new(std::io::Cursor::new(data))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_dimensions().ok());
+    let mut parts = vec![
+        id3_picture_kind(picture_type).to_owned(),
+        mime,
+        dimensions
+            .map(|(width, height)| format!("{width}×{height}"))
+            .unwrap_or_else(|| "unknown size".to_owned()),
+        format!("{} bytes", data.len()),
+        format!("CRC32 {:08x}", crc32fast::hash(data)),
+    ];
+    if let Some(description) = description {
+        parts.push(format!("description: {description}"));
+    }
+    Some(parts.join(" · "))
+}
+
 fn parse_id3v2_frames(major: u8, flags: u8, body: &[u8], tags: &mut Id3Tags) {
     let mut position = 0_usize;
     if major >= 3 && flags & 0x40 != 0 && body.len() >= 4 {
@@ -502,6 +619,11 @@ fn parse_id3v2_frames(major: u8, flags: u8, body: &[u8], tags: &mut Id3Tags) {
             && slot.is_none()
         {
             *slot = Some(value);
+        }
+        if tags.picture.is_none()
+            && ((major == 2 && frame_id == "PIC") || (major >= 3 && frame_id == "APIC"))
+        {
+            tags.picture = decode_id3_picture(payload, major);
         }
         position = data_end;
     }
@@ -815,12 +937,21 @@ mod tests {
         let mut body = Vec::new();
         for (id, payload) in frames {
             body.extend_from_slice(id.as_bytes());
-            if major == 4 {
+            if major == 2 {
+                let size = payload.len();
+                body.extend_from_slice(&[
+                    ((size >> 16) & 0xFF) as u8,
+                    ((size >> 8) & 0xFF) as u8,
+                    (size & 0xFF) as u8,
+                ]);
+            } else if major == 4 {
                 body.extend_from_slice(&synchsafe_encode(payload.len()));
             } else {
                 body.extend_from_slice(&(payload.len() as u32).to_be_bytes());
             }
-            body.extend_from_slice(&[0, 0]);
+            if major != 2 {
+                body.extend_from_slice(&[0, 0]);
+            }
             body.extend_from_slice(payload);
         }
         let mut tag = vec![b'I', b'D', b'3', major, 0, 0];
@@ -1016,6 +1147,83 @@ mod tests {
         );
         assert!(compare_mp3(&left_path, &left_path).unwrap().is_identical());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_apic_cover_metadata_and_reports_picture_differences() {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            3,
+            2,
+            image::Rgba([10, 20, 30, 255]),
+        ))
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .unwrap();
+        let png = cursor.into_inner();
+
+        let mut apic = Vec::new();
+        apic.extend_from_slice(b"\x03image/png\x00\x03front\x00");
+        apic.extend_from_slice(&png);
+        let mut data = id3_tag(3, &[("TIT2", b"\x00With Art"), ("APIC", &apic)]);
+        data.extend_from_slice(&audio_only(1));
+        let info = inspect_mp3(&data).unwrap();
+        let summary = info.id3.picture.as_deref().expect("picture metadata");
+        assert!(summary.contains("Front cover"), "{summary}");
+        assert!(summary.contains("image/png"), "{summary}");
+        assert!(summary.contains("3×2"), "{summary}");
+        assert!(
+            summary.contains(&format!("{} bytes", png.len())),
+            "{summary}"
+        );
+        assert!(summary.contains("description: front"), "{summary}");
+        assert_eq!(
+            info.id3
+                .fields()
+                .iter()
+                .find(|(label, _)| *label == "ID3 picture")
+                .and_then(|(_, value)| *value),
+            Some(summary)
+        );
+
+        let dir = unique_temp_dir("apic");
+        let left_path = dir.join("left.mp3");
+        let right_path = dir.join("right.mp3");
+        std::fs::write(&left_path, &data).unwrap();
+        let mut other = data.clone();
+        let old = b"front";
+        let position = other
+            .windows(old.len())
+            .position(|window| window == old)
+            .expect("APIC description");
+        other[position..position + old.len()].copy_from_slice(b"backs");
+        std::fs::write(&right_path, &other).unwrap();
+        let comparison = compare_mp3(&left_path, &right_path).unwrap();
+        assert!(
+            comparison
+                .differences
+                .iter()
+                .any(|line| line.starts_with("ID3 picture:")
+                    && line.contains("front")
+                    && line.contains("backs"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_id3v22_pic_and_utf16_description() {
+        let mut pic = Vec::new();
+        pic.extend_from_slice(b"\x01JPG");
+        pic.push(0x04);
+        pic.extend_from_slice(&[0xFF, 0xFE, b'O', 0, b'L', 0, b'D', 0, 0, 0]);
+        pic.extend_from_slice(b"not-a-real-jpeg");
+        let mut data = id3_tag(2, &[("PIC", &pic)]);
+        data.extend_from_slice(&audio_only(1));
+        let info = inspect_mp3(&data).unwrap();
+        let summary = info.id3.picture.as_deref().expect("PIC metadata");
+        assert!(summary.contains("Back cover"), "{summary}");
+        assert!(summary.contains("image/jpeg"), "{summary}");
+        assert!(summary.contains("unknown size"), "{summary}");
+        assert!(summary.contains("description: OLD"), "{summary}");
     }
 
     #[test]

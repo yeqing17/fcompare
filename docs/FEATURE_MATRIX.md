@@ -6,7 +6,7 @@
 
 ## 一、总览
 
-fcompare 已有 **8 个比较引擎（其中 ZIP 归档为只读比较并支持单条目内容预览、单条目校验导出与整包安全导出，MP3 支持 ID3 标签字段级对照） + 1 个三路文本合并工具（桌面 + CLI，含逐冲突手动解决与合并结果手工编辑） + 带确认、安全快照/Undo、可选历史恢复点（含可选配对整组恢复）与显式保留/清理（同步和文本恢复点均支持）与目标根安全预检并带可选同内容重命名检测及单向实际重命名同步的单向与双向文件夹同步 + 带写前自动快照/Undo 的文本逐 hunk 写回与全文编辑 + 统一 diff 导出 + 本地命名会话库 + 桌面/CLI 双入口（含 `fcompare sync` 同步 CLI） + 多格式报告**，能作为日常轻量对照工具使用；但**不是 Beyond Compare 的完整功能等价替代品**。BC 的三向合并同步、通用文件版本库与后台/定时保留策略、归档写入与其他归档格式、规则/格式系统等高级能力仍有明显差距，下面逐项列出。
+fcompare 已有 **8 个比较引擎（其中 ZIP 归档为只读比较并支持单条目内容预览、单条目校验导出与整包安全导出，MP3 支持 ID3 标签字段级对照与 APIC/PIC 封面元数据摘要） + 1 个三路文本合并工具（桌面 + CLI，含逐冲突手动解决与合并结果手工编辑） + 带确认、安全快照/Undo、可选历史恢复点（含可选配对整组恢复）与显式保留/清理（同步和文本恢复点均支持）与目标根安全预检并带可选同内容重命名检测及单向实际重命名同步的单向与双向文件夹同步 + 带写前自动快照/Undo 的文本逐 hunk 写回与全文编辑 + 统一 diff 导出 + 本地命名会话库 + 桌面/CLI 双入口（含 `fcompare sync` 同步 CLI） + 多格式报告**，能作为日常轻量对照工具使用；但**不是 Beyond Compare 的完整功能等价替代品**。BC 的三向合并同步、通用文件版本库与后台/定时保留策略、归档写入与其他归档格式、规则/格式系统等高级能力仍有明显差距，下面逐项列出。
 
 | 能力 | fcompare 0.1.0 | 说明 |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ fcompare 已有 **8 个比较引擎（其中 ZIP 归档为只读比较并支持�
 | 表格/数据对照（Table Compare） | ✅ | CSV/TSV/JSON/JSONL、XLSX（可选工作表）、分隔符、表头、键列、比较列、数值绝对/相对容差、按列容差、单元格明细 |
 | 图片对照（Picture Compare） | ✅ | 逐像素容差、Alpha 开关、左右图 + 差异叠加图 |
 | 十六进制对照（Hex Compare） | ✅ | 字节对齐、十六进制 + ASCII、变更高亮、hunk 统计 |
-| MP3 对照 | ✅ | MPEG 帧头、ID3 标签字段级对照（Title/Artist/Album/Album artist/Track/Disc/Year/Genre/Composer）、VBR 头、码率、帧数、时长对照 |
+| MP3 对照 | ✅ | MPEG 帧头、ID3 标签字段级对照（Title/Artist/Album/Album artist/Track/Disc/Year/Genre/Composer + APIC/PIC 封面摘要）、VBR 头、码率、帧数、时长对照 |
 | 版本号对照 | ✅ | SemVer 2.0.0、自然排序、逐 token 差异 |
 | ZIP 归档对照（Archive Compare） | ✅ | 只读解析 ZIP 中央目录；按路径匹配并比较 CRC32 与未压缩大小，列出隐式目录；选中条目可查看详情并只读预览单个条目内容（文本或 Hex，最多 64 KiB），可显式提取单个已校验条目到指定路径，或把整包安全导出到新的/空文件夹（先校验全部路径与空目录，再逐条解压校验 CRC32）；归档本身不修改 |
 | 三路文本合并（Text Merge） | ✅ 桌面 + CLI | 自动合并非冲突区 + 标准冲突标记 + 逐冲突选 Left/Right/Both/Base + 无标记结果预览与保存 + 手工编辑整个合并结果；CLI `merge` 见下文 |
@@ -141,10 +141,10 @@ fcompare 已有 **8 个比较引擎（其中 ZIP 归档为只读比较并支持�
 | 功能 | 状态 | 备注 |
 | --- | --- | --- |
 | 校验 MPEG 帧头并遍历帧 | ✅ | MPEG-1/2/2.5、Layer I/II/III；非 MP3/损坏文件返回错误 |
-| ID3v2 / ID3v1 标签读取 | ✅ | 解析 ID3v2.2/v2.3/v2.4 文本帧（UTF-8、UTF-16 BOM/LE/BE、ISO-8859-1，跳过 unsynchronisation）并支持 ID3v1 回退；同时记录 ID3v2 字节长度/ID3v1 存在 |
+| ID3v2 / ID3v1 标签读取 | ✅ | 解析 ID3v2.2/v2.3/v2.4 文本帧（UTF-8、UTF-16 BOM/LE/BE、ISO-8859-1，跳过 unsynchronisation）并支持 ID3v1 回退；同时记录 ID3v2 字节长度/ID3v1 存在；解析首个 APIC/PIC 封面元数据（类型、MIME、尺寸、字节数、CRC32、描述） |
 | 码率、采样率、声道、帧数、采样数、时长 | ✅ | 平均码率、首帧码率、CBR/ABR vs VBR、Xing/Info/VBRI 头声明帧数 |
 | 音频内容波形/听感对照 | — | 不解码音频；只比较元数据与容器统计 |
-| 标签差异（标题/歌手/专辑等）逐项比较 | ✅ | 比较 9 个字段：Title、Artist、Album、Album artist、Track、Disc、Year、Genre、Composer；不同字段进入 “What differs” 摘要并高亮属性行；缺失值显示 “—” |
+| 标签差异（标题/歌手/专辑等）逐项比较 | ✅ | 比较 10 个字段：Title、Artist、Album、Album artist、Track、Disc、Year、Genre、Composer、Picture；不同字段进入 “What differs” 摘要并高亮属性行；缺失值显示 “—” |
 | 批量/目录 MP3 对照 | — | 仅单对文件 |
 
 ### 7. ZIP 归档比较（`fcompare-core::archive` + `views::archive_view`）
@@ -248,7 +248,7 @@ fcompare 已有 **8 个比较引擎（其中 ZIP 归档为只读比较并支持�
 3. **规则系统与格式**：本地命名会话库已完成（可命名保存/覆盖并载回一整套比较模式、路径与选项）；下一步是规则模板、按文件类型配置语法高亮/忽略规则与重要性分级。
 4. **归档进阶 / 云 / 版本控制 / 注册表 / 剪贴板**：0.1.0 已完成只读 ZIP 归档比较（中央目录、路径、CRC32/大小、隐式目录、桌面/CLI/报告）以及单条目内容只读预览（文本 / Hex dump、64 KiB 上限、CRC 校验）、单条目导出（桌面 Extract + CLI `extract`，CRC 后写出，可强制覆盖但拒绝源归档）与整包安全导出（桌面 **Extract all left…/right…** + CLI `extract-all`，仅新/空目录、先校验条目路径并防 Zip Slip、逐条 CRC32 校验，可处理嵌套目录；失败条目不留半写文件，已写条目不回滚）；下一步是归档写入/同步、7z/RAR 等其他格式，以及云、版本控制、注册表、剪贴板等其他比较来源。
 5. **表格高级能力**：列映射、列掩码、数字/日期类型容差；XLSX 只读读取与单工作簿工作表选择（默认首张，可按名称或 1-based 位置选择）、JSON/JSONL 只读表格映射（列名排序并集、缺失/null 空单元格、嵌套值紧凑 JSON；`target\json-table-smoke` 桌面/CLI 实测）、数值单元格绝对容差并可按比较列选择启用范围（桌面/CLI 实测）已接入；已支持每列独立绝对阈值覆盖与相对容差；仍未做跨工作簿多表同时对照、日期/样式/公式求值、`.xls`、SQL 数据源、JSON 语法树/数组结构差异与输出写回。
-6. **图片/MP3 高级能力**：图片缩放定位、元数据、EXIF、直方图；ID3v2 非文本帧 / APIC 封面图。
+6. **图片/MP3 高级能力**：图片缩放定位、元数据、EXIF、直方图；ID3v2 非文本帧 / APIC 封面图（0.1.0 已解析首个 APIC/PIC 的元数据摘要并参与差异/报告，但尚未把内嵌封面解码为图像预览）。
 7. **平台打包**：当前 Windows 验证；跨平台二进制、安装包、图标版本信息与代码签名尚未处理。
 8. **自动化 UI 测试**：使用 `cpui-test` 对所有视图增加布局/交互回归；补充高 DPI、大文件性能基准与无障碍完整度测试。
 
@@ -342,3 +342,5 @@ fcompare 0.1.0 已经是一个架构清晰、可运行的 **Beyond Compare 风�
 **2026-12-20 补记 — 显式文本编码用于重命名配对**：`folder::rename_contents_equal` 让 `detect_renames` 在 `Auto` 时保持字节大小 + `files_equal`，选定显式 `TextEncodingChoice` 时先按该编码解码再比较，避免“内容相同但 BOM 导致字节数不同”的改名漏配。新增 core 测试 `rename_detection_uses_explicit_text_encoding`（UTF-16LE 左无 BOM 4B / 右有 BOM 6B；Auto 不配对，选 UTF-16LE 后 1 个重命名、无仅左/仅右）；**210 项通过**（core 176 + CLI 25 + desktop 9），fmt/clippy 通过。
 
 **2026-12-21 补记 — 文本恢复点保留/清理**：文本恢复点对话框新增保留数量选择（最新 1/5/10/20，默认 5）；超出保留数量的较旧带元数据记录显示为待清理项，勾选永久删除确认并点“删除旧恢复点”后删除对应安全副本目录和 sidecar，随后重新加载列表并显示清理结果。无有效 sidecar 的旧目录、坏 manifest 与非托管文件不会被删除。CLI `fcompare text-prune [--keep N] [--backup-dir DIR] [--apply]` 默认 dry-run，`--apply` 才执行；`--keep 0` 退出码 2。核心 `text_backup_prune_candidates` / `prune_text_backups` 与 CLI 测试已加入；真实 debug 对话框与隔离备份目录验证 3 条 → 保留 1 条清理 2 条，截图 [text-prune.png](screenshots/text-prune.png)。**212 项通过**（core 177 + CLI 26 + desktop 9），fmt/clippy 通过。
+
+**2026-12-21 补记 — ID3 APIC/PIC 封面元数据**：`Id3Tags.picture` 现在保存首个 ID3v2.3/v2.4 `APIC` 或 ID3v2.2 `PIC` 的摘要：封面类型（Front cover / Back cover 等）、MIME、图像尺寸、原始字节数、图像数据 CRC32 与可选描述；作为第 10 个 `Id3Tags.fields()` 字段参与 MP3 差异、属性行与 text/Markdown/HTML/JSON 报告。`target\mp3-cover-smoke` 两个 70 KB MP3 夹具（1322×892 PNG 封面；front cover vs back cover）实测：CLI `--mode mp3` exit 1 且显示 `ID3 picture: Front cover · image/png · 1322×892 · 69244 bytes · CRC32 454e740e · description: front cover ≠ ...`；同元数据副本 exit 0；桌面 MP3 比较显示 “差异项目”与 `ID3 picture` 属性行，截图 [mp3-cover-metadata.png](screenshots/mp3-cover-metadata.png)。新增 2 项 core 测试（含 ID3v2.2 UTF-16 描述与 v2.3 APIC 差异），**214 项通过**（core 179 + CLI 26 + desktop 9）。限制：仍只读取元数据摘要，不解码/预览实际封面图，也只保留首个图片帧。
