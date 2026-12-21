@@ -290,17 +290,56 @@ impl TableComparison {
     }
 }
 
-/// Guesses a delimiter from the first non-empty line.
+fn first_record_delimiter_count(text: &str, delimiter: u8) -> usize {
+    let text = strip_bom(text);
+    let mut start = 0;
+    while start < text.len() {
+        let end = text[start..]
+            .find('\n')
+            .map_or(text.len(), |offset| start + offset + 1);
+        if !text[start..end].trim().is_empty() {
+            break;
+        }
+        start = end;
+    }
+    let bytes = &text.as_bytes()[start..];
+    let mut count = 0;
+    let mut in_quotes = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if in_quotes {
+            if byte == b'"' {
+                if bytes.get(index + 1) == Some(&b'"') {
+                    index += 2;
+                    continue;
+                }
+                in_quotes = false;
+            }
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'"' => in_quotes = true,
+            b'\r' | b'\n' => break,
+            byte if byte == delimiter => count += 1,
+            _ => {}
+        }
+        index += 1;
+    }
+    count
+}
+
+/// Guesses a delimiter from the first non-empty record.
+///
+/// Delimiters inside quoted fields are ignored, including escaped quotes and
+/// embedded line breaks in a quoted header.
 pub fn guess_delimiter(text: &str) -> u8 {
-    let line = text
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("");
     let candidates = [b',', b'\t', b';', b'|'];
     let mut best = b',';
     let mut best_count = 0_usize;
     for candidate in candidates {
-        let count = line.bytes().filter(|&byte| byte == candidate).count();
+        let count = first_record_delimiter_count(text, candidate);
         if count > best_count {
             best_count = count;
             best = candidate;
@@ -317,11 +356,8 @@ pub fn guess_pair_delimiter(left: &str, right: &str) -> u8 {
     let mut best = b',';
     let mut best_count = 0_usize;
     for candidate in [b',', b'\t', b';', b'|'] {
-        let count = [left, right]
-            .iter()
-            .filter_map(|text| text.lines().find(|line| !line.trim().is_empty()))
-            .map(|line| line.bytes().filter(|&byte| byte == candidate).count())
-            .sum::<usize>();
+        let count = first_record_delimiter_count(left, candidate)
+            + first_record_delimiter_count(right, candidate);
         if count > best_count {
             best_count = count;
             best = candidate;
@@ -1478,6 +1514,41 @@ mod tests {
         assert_eq!(guess_delimiter("a\tb\tc\n1\t2\t3\n"), b'\t');
         assert_eq!(guess_delimiter("a;b;c\n1;2;3\n"), b';');
         assert_eq!(guess_delimiter("plain"), b',');
+    }
+
+    #[test]
+    fn guess_delimiter_ignores_separators_inside_quoted_fields() {
+        let tsv = "\u{feff}\"name, preferred\"\t\"notes, with commas\"\n\
+                   \"Ada, A.\"\t\"one, two, three\"\n";
+        assert_eq!(guess_delimiter(tsv), b'\t');
+
+        let semicolon = "\"id;legacy\";\"title;book\"\n1;A\n";
+        assert_eq!(guess_delimiter(semicolon), b';');
+        assert_eq!(
+            guess_pair_delimiter("\"a,b,c,d\"|value\n", "\"a,b\"|other\n"),
+            b'|'
+        );
+    }
+
+    #[test]
+    fn guess_delimiter_handles_escaped_quotes_and_multiline_quoted_headers() {
+        let multiline_header = "\"first \"\"quoted\"\"\nheader\"\tsecond\tthird\n1\t2\t3\n";
+        assert_eq!(guess_delimiter(multiline_header), b'\t');
+        assert_eq!(
+            guess_pair_delimiter(multiline_header, "a\tb\tc\n1\t2\t3\n"),
+            b'\t'
+        );
+    }
+
+    #[test]
+    fn auto_detection_keeps_quoted_columns_whole() {
+        let left = "\"id, legacy\"\tname\t\"score;raw\"\n1\tAda\t90\n2\tGrace\t85\n";
+        let right = "\"id, legacy\"\tname\t\"score;raw\"\n1\tAda\t90\n2\tGrace\t88\n";
+        let result = compare_delimited(left, right, &options()).unwrap();
+        assert_eq!(result.options.delimiter, b'\t');
+        assert_eq!(result.columns, vec!["id, legacy", "name", "score;raw"]);
+        assert_eq!(result.stats.changed, 1);
+        assert_eq!(result.rows[1].changed_columns, vec![2]);
     }
 
     #[test]

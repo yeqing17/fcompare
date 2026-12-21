@@ -93,7 +93,7 @@ fcompare 已有 **8 个比较引擎（其中 ZIP 归档为只读比较并支持�
 
 | 功能 | 状态 | 备注 |
 | --- | --- | --- |
-| 自动识别逗号/制表符/分号/竖线 | ✅ | core `guess_pair_delimiter` 汇总左右首条非空行的分隔符计数；桌面分隔符默认“自动检测”（值 0）、CLI 默认 auto，CLI 也接受 `tab`/`\t`；显式选择仍覆盖自动检测。截图 [table-auto-delimiter.png](screenshots/table-auto-delimiter.png) |
+| 自动识别逗号/制表符/分号/竖线 | ✅ | core `guess_pair_delimiter` 按 CSV 引号规则扫描左右首条非空记录的分隔符计数：忽略带引号字段内的候选分隔符，支持 `""` 转义和表头内换行；桌面分隔符默认“自动检测”（值 0）、CLI 默认 auto，CLI 也接受 `tab`/`\t`；显式选择仍覆盖自动检测。截图 [table-auto-delimiter.png](screenshots/table-auto-delimiter.png) |
 | 首行作表头 | ✅ | `has_header`；CLI `--no-header` |
 | 按行序对齐（无键） | ✅ | |
 | 指定键列对齐（复合键） | ✅ | 桌面 1-based 输入 `1, 3`；CLI 0-based `--key-columns 0,2` |
@@ -365,3 +365,5 @@ fcompare 0.1.0 已经是一个架构清晰、可运行的 **Beyond Compare 风�
 **2026-12-22 补记 — 表格手动列名映射**：`TableCompareOptions.column_aliases`（serde 默认空串，builder `with_column_aliases`）、CLI `--column-aliases "id=UID, qty=quantity"` 与桌面表格输入卡的“手动列名映射（左表头=右表头，逗号分隔）”已接入。显式映射优先于同名匹配，不区分大小写并忽略首尾空白，可解决 `qty → quantity`、`id → UID` 等异构表头；填写映射会自动按表头名称对齐列并接受显式别名表头（别名覆盖的列不因表头名称不同而单独报差异）。映射两侧表头必须存在且唯一；非法语法、重复占用或缺失表头返回明确错误。`target\column-alias-smoke` 的左表头 `id,name,qty` 与右表头 `quantity, UID ,name`：无映射 exit 1，加 `--column-aliases "id=UID, qty=quantity"` 后 exit 0 / 桌面“完全相同”；`id=Nope` 的桌面错误条显示 `column alias "id=nope": right header "nope" was not found`。新增 3 项 core 与 1 项 CLI 测试，**234 项通过**（core 193 + CLI 30 + desktop 11）；fmt/clippy 通过；截图 [table-column-aliases.png](screenshots/table-column-aliases.png)。
 
 **2026-12-22 补记 — 表格忽略列（列掩码）**：`TableCompareOptions.ignore_columns`（serde 默认空，builder `with_ignore_columns`）、CLI `--ignore-columns 0,1` 与桌面“忽略列（从 1 开始）”已接入。忽略列在 `compare_columns` 的显式选择（或默认全部列）之后移除，被忽略列的表头、记录摘要、差异列与容差列都不再参与比较；键列、对齐和行数不变，且至少保留一个比较列。越界、未在比较列中选择或清空全部比较列都会返回明确错误。`target\column-mask-smoke`（左 `id,name,score,note`，右 `id,name,points,note`）默认 1 条修改；桌面输入 `2, 3, 4`（或无键 CLI `--ignore-columns 1,2,3`）后 IDENTICAL；键控 CLI 加 `--key-columns 0 --ignore-columns 1,2,3` exit 0，`--ignore-columns 1` 仍为差异 exit 1；`--compare-columns 0,1,2 --ignore-columns 1,2` 仅比较 id 也 IDENTICAL。忽略全部列、越界列、忽略未选列分别以 exit 2 返回 `ignoring columns cannot remove every compared column...`、`ignore column index ... is out of range...`、`ignore column ... is not in the compared columns`。新增 3 项 core 与 1 项 CLI 测试，**238 项通过**（core 196 + CLI 31 + desktop 11）；fmt/clippy 通过；截图 [table-ignore-columns.png](screenshots/table-ignore-columns.png)。
+
+**2026-12-22 补记 — 自动检测分隔符支持带引号字段**：自动检测（`guess_delimiter` / `guess_pair_delimiter`）现在按 CSV 引号规则扫描左右首条非空记录：引号内的逗号、制表符、分号和换行不参与计数，`""` 转义引号不结束字段；无引号输入仍按原候选计数（并列时逗号优先）。修复 CSV 首行/表头含带引号的逗号、分号或换行时被误判为另一种分隔符的问题；显式分隔符选择不变。新增 3 项 core 测试（BOM TSV 引号内逗号、分号与显式竖线；`""` 转义和带换行的表头；自动检测后列名、变更列和修改统计保持正确），**241 项通过**（core 199 + CLI 31 + desktop 11），fmt/clippy 通过。
