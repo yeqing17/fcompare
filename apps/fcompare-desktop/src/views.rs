@@ -638,6 +638,9 @@ pub fn input_card(ui: &mut Ui<'_>, app: &mut FCompareApp, pal: &Palette) {
                                 "忽略空行",
                             )
                             .changed();
+                        changed |= ui
+                            .checkbox(&mut app.session.table.parse_dates, "识别 ISO 日期时间")
+                            .changed();
                     });
                     ui.row().w_fill().gap(10.0).items_end().children(|ui| {
                         ui.column().gap(4.0).children(|ui| {

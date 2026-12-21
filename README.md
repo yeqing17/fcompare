@@ -25,7 +25,7 @@ fcompare 用 Rust + [CPUI](https://cpui.io/) 把常用对照工具收进一个�
 | 文本比较 | 行/词级差异、EOL 提示；忽略大小写、空白、空行、换行风格及自定义通配/正则行；行内筛选、`.*` 正则筛选；全量/差异/相同/上下文/次要五种视图；逐 hunk 写回、撤销/重做、单行与全文编辑、补丁生成与严格应用、安全副本和跨重启恢复点（可显式保留最新 1/5/10/20 份并清理旧记录）；支持 UTF-8、UTF-16、GBK、Big5、Shift_JIS 等编码 |
 | 文件夹比较 | 递归、隐藏文件、按内容或快速比较、包含/排除 glob、时间容差、按文本编码比较；可选探测重命名；单向镜像和双向较新覆盖同步（确认后执行，写前快照、Undo、恢复点管理） |
 | ZIP 归档 | 只读比较目录条目；条目预览、校验单个导出、整个归档安全提取 |
-| 表格比较 | CSV / TSV / JSON / JSON Lines / XLSX（可选工作表）；表头、键列、比较列、记录明细；数值绝对/相对容差、按列阈值和覆盖；启用容差时识别千分位与 `%` |
+| 表格比较 | CSV / TSV / JSON / JSON Lines / XLSX（可选工作表）；表头、键列、比较列、记录明细；数值绝对/相对容差、按列阈值和覆盖；启用容差时识别千分位与 `%`；可选把 ISO 日期时间按 UTC 瞬间比较（容差按秒计） |
 | 三路合并 | 自动合并非冲突区；逐冲突选左/右/两者/基线，或直接编辑完整结果并保存 |
 | 图像比较 | 像素差异、通道容差、忽略 alpha、缩放 50%–200%、平移与适配；按 EXIF 方向自动校正，显示亮度直方图、格式、解码色彩、位深、方向和文件大小 |
 | 十六进制 / MP3 / 版本号 | 字节级变更与 hunk；MP3 帧和 ID3 字段（含 APIC/PIC 封面元数据、内嵌封面预览与导出）；SemVer 与逐段版本差异 |
@@ -71,6 +71,7 @@ fcompare-cli merge base.txt left.txt right.txt --output merged.txt
 fcompare-cli --mode table --json left.csv right.csv
 fcompare-cli --xlsx-sheet Data left.xlsx right.xlsx
 fcompare-cli --mode table --numeric-tolerance 0.01 left.csv right.csv
+fcompare-cli --mode table --parse-dates --numeric-tolerance 1 left.csv right.csv
 
 # 文件夹：包含/排除 glob、重命名探测、文本编码
 fcompare-cli --mode folder --include "*.md" --include "src/**/*.rs" --exclude "src/skip.rs" --detect-renames left_dir right_dir
@@ -114,7 +115,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --quiet
 ```
 
-当前共 **219 个测试**：核心 181、CLI 27、桌面 11。`push` 到 `main` 或 PR 时，[ci.yml](.github/workflows/ci.yml) 在 `windows-latest` 上执行以上检查并分别构建桌面端与 CLI；推送 `v*` 标签时，[release.yml](.github/workflows/release.yml) 校验版本、测试、构建并发布桌面端/CLI exe、ZIP 与 `SHA256SUMS`。示例：
+当前共 **221 个测试**：核心 182、CLI 28、桌面 11。`push` 到 `main` 或 PR 时，[ci.yml](.github/workflows/ci.yml) 在 `windows-latest` 上执行以上检查并分别构建桌面端与 CLI；推送 `v*` 标签时，[release.yml](.github/workflows/release.yml) 校验版本、测试、构建并发布桌面端/CLI exe、ZIP 与 `SHA256SUMS`。示例：
 
 ```bash
 git tag v0.1.0

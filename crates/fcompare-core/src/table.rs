@@ -54,6 +54,11 @@ pub struct TableCompareOptions {
     /// covered by `numeric_tolerance_columns`.
     #[serde(default)]
     pub relative_numeric_tolerance_overrides: Vec<(usize, f64)>,
+    /// Parse ISO-8601-like date/time values and compare their UTC instants.
+    /// Date/time-only comparisons are exact when both numeric tolerances are zero;
+    /// otherwise numeric tolerances apply to the difference in seconds.
+    #[serde(default)]
+    pub parse_dates: bool,
     /// XLSX only: worksheet name (case-insensitive) or a one-based position in
     /// workbook order. Empty selects the first worksheet.
     #[serde(default)]
@@ -75,6 +80,7 @@ impl Default for TableCompareOptions {
             numeric_tolerance_columns: Vec::new(),
             numeric_tolerance_overrides: Vec::new(),
             relative_numeric_tolerance_overrides: Vec::new(),
+            parse_dates: false,
             xlsx_sheet: String::new(),
         }
     }
@@ -137,6 +143,11 @@ impl TableCompareOptions {
         overrides: impl IntoIterator<Item = (usize, f64)>,
     ) -> Self {
         self.relative_numeric_tolerance_overrides = overrides.into_iter().collect();
+        self
+    }
+
+    pub fn with_parse_dates(mut self, value: bool) -> Self {
+        self.parse_dates = value;
         self
     }
 
@@ -310,9 +321,28 @@ fn cell_values_equal(
     right: &str,
     absolute_tolerance: f64,
     relative_tolerance: f64,
+    parse_dates: bool,
 ) -> bool {
     if left == right {
         return true;
+    }
+    if parse_dates
+        && let (Some(left_date), Some(right_date)) =
+            (parse_iso_datetime(left), parse_iso_datetime(right))
+    {
+        let difference = (left_date - right_date).abs();
+        if difference == 0 {
+            return true;
+        }
+        if absolute_tolerance <= 0.0 && relative_tolerance <= 0.0 {
+            return false;
+        }
+        let difference_seconds = difference as f64 / 1_000_000_000.0;
+        return difference_seconds <= absolute_tolerance
+            || (relative_tolerance > 0.0
+                && difference_seconds
+                    <= relative_tolerance * left_date.abs().max(right_date.abs()) as f64
+                        / 1_000_000_000.0);
     }
     if absolute_tolerance <= 0.0 && relative_tolerance <= 0.0 {
         return false;
@@ -326,6 +356,133 @@ fn cell_values_equal(
         }
         _ => false,
     }
+}
+
+fn parse_iso_datetime(text: &str) -> Option<i128> {
+    fn digits(bytes: &[u8], position: usize, length: usize) -> Option<u32> {
+        let part = bytes.get(position..position + length)?;
+        if !part.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        Some(
+            part.iter()
+                .fold(0u32, |value, digit| value * 10 + u32::from(digit - b'0')),
+        )
+    }
+
+    let bytes = text.trim().as_bytes();
+    let year = digits(bytes, 0, 4)?;
+    if bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') || year == 0 {
+        return None;
+    }
+    let month = digits(bytes, 5, 2)?;
+    let day = digits(bytes, 8, 2)?;
+    if !(1..=12).contains(&month) {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ][usize::try_from(month - 1).ok()?];
+    if day == 0 || day > days_in_month {
+        return None;
+    }
+
+    let mut position = 10;
+    let mut hour = 0u32;
+    let mut minute = 0u32;
+    let mut second = 0u32;
+    let mut nanoseconds = 0i128;
+    let mut offset_seconds = 0i64;
+    if position < bytes.len() {
+        if !matches!(bytes[position], b'T' | b't' | b' ') {
+            return None;
+        }
+        position += 1;
+        hour = digits(bytes, position, 2)?;
+        position += 2;
+        if bytes.get(position) != Some(&b':') {
+            return None;
+        }
+        position += 1;
+        minute = digits(bytes, position, 2)?;
+        position += 2;
+        if bytes.get(position) == Some(&b':') {
+            position += 1;
+            second = digits(bytes, position, 2)?;
+            position += 2;
+        }
+        if hour > 23 || minute > 59 || second > 59 {
+            return None;
+        }
+        if bytes.get(position) == Some(&b'.') {
+            position += 1;
+            let start = position;
+            while position < bytes.len() && bytes[position].is_ascii_digit() {
+                position += 1;
+            }
+            let fraction = bytes.get(start..position)?;
+            if fraction.is_empty() || fraction.len() > 9 {
+                return None;
+            }
+            let mut value = 0i128;
+            for digit in fraction {
+                value = value * 10 + i128::from(digit - b'0');
+            }
+            for _ in fraction.len()..9 {
+                value *= 10;
+            }
+            nanoseconds = value;
+        }
+        if position < bytes.len() {
+            match bytes[position] {
+                b'Z' | b'z' => position += 1,
+                sign @ (b'+' | b'-') => {
+                    position += 1;
+                    let offset_hour = digits(bytes, position, 2)?;
+                    position += 2;
+                    if bytes.get(position) == Some(&b':') {
+                        position += 1;
+                    }
+                    let offset_minute = digits(bytes, position, 2)?;
+                    position += 2;
+                    if offset_hour > 23 || offset_minute > 59 {
+                        return None;
+                    }
+                    let seconds = i64::from(offset_hour) * 3600 + i64::from(offset_minute) * 60;
+                    offset_seconds = if sign == b'+' { seconds } else { -seconds };
+                }
+                _ => return None,
+            }
+        }
+        if position != bytes.len() {
+            return None;
+        }
+    }
+
+    // Days since 1970-01-01, valid for the full four-digit proleptic Gregorian year range.
+    let adjusted_year = i64::from(year) - i64::from(month <= 2);
+    let era = adjusted_year.div_euclid(400);
+    let year_of_era = adjusted_year - era * 400;
+    let shifted_month = i64::from(month) + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * shifted_month + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    let seconds =
+        days * 86_400 + i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second)
+            - offset_seconds;
+    Some(i128::from(seconds) * 1_000_000_000 + nanoseconds)
 }
 
 fn parse_tolerance_number(text: &str) -> Option<f64> {
@@ -490,6 +647,7 @@ fn make_changed_columns(
                 right.get(column).map(String::as_str).unwrap_or(""),
                 column_tolerance(options, column),
                 column_relative_tolerance(options, column),
+                options.parse_dates,
             )
         })
         .collect()
@@ -619,6 +777,7 @@ fn equal_in_columns(
             right.get(column).map(String::as_str).unwrap_or(""),
             column_tolerance(options, column),
             column_relative_tolerance(options, column),
+            options.parse_dates,
         )
     })
 }
@@ -1645,5 +1804,75 @@ mod tests {
         .unwrap();
         assert_eq!(no_tolerance.rows[0].kind, RowKind::Changed);
         assert_eq!(no_tolerance.rows[0].changed_columns, vec![1]);
+    }
+
+    #[test]
+    fn parse_dates_compares_equivalent_iso_instants_and_uses_seconds_for_tolerance() {
+        assert_eq!(parse_iso_datetime("1970-01-01"), Some(0));
+        assert_eq!(parse_iso_datetime("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            parse_iso_datetime("1970-01-01T00:00:01.250Z"),
+            Some(1_250_000_000)
+        );
+        assert_eq!(parse_iso_datetime("1969-12-31T19:00:00-05:00"), Some(0));
+        assert!(parse_iso_datetime("2024-02-29T23:59:59+02:30").is_some());
+        for invalid in [
+            "2023-02-29",
+            "2024-13-01",
+            "2024-01-01T24:00:00Z",
+            "2024-01-01T00:00:00+24:00",
+            "2024-01-01T00:00:00.Z",
+            "not-a-date",
+        ] {
+            assert_eq!(parse_iso_datetime(invalid), None, "{invalid}");
+        }
+
+        let left = "id,when,note\n1,2024-01-02T03:04:05Z,same\n2,2024-01-02 05:04:05.500+02:00,equal\n3,2024-02-30T00:00:00Z,bad\n4,2024-01-01,day\n";
+        let right = "id,when,note\n1,2024-01-01T22:04:05-05:00,same\n2,2024-01-02T03:04:05.500Z,equal\n3,2024-03-01T00:00:00Z,bad\n4,2024-01-01T00:00:00Z,day\n";
+        let exact = compare_delimited(left, right, &options()).unwrap();
+        assert_eq!(exact.stats.changed, 4);
+        let parsed = compare_delimited(left, right, &options().with_parse_dates(true)).unwrap();
+        assert_eq!(parsed.stats.equal, 3);
+        assert_eq!(parsed.stats.changed, 1);
+        let invalid = parsed
+            .rows
+            .iter()
+            .find(|row| row.left_no == Some(4))
+            .unwrap();
+        assert_eq!(invalid.kind, RowKind::Changed);
+        assert_eq!(invalid.changed_columns, vec![1]);
+        let keyed = compare_delimited(
+            left,
+            right,
+            &options().with_parse_dates(true).with_key_columns([0]),
+        )
+        .unwrap();
+        assert_eq!(keyed.stats.equal, 3);
+        assert_eq!(keyed.stats.changed, 1);
+        assert_eq!(
+            keyed
+                .rows
+                .iter()
+                .find(|row| row.left_no == Some(4))
+                .unwrap()
+                .changed_columns,
+            vec![1]
+        );
+
+        let near_left = "id,when\n1,2024-01-01T00:00:00Z\n2,2024-01-01T00:00:02Z\n";
+        let near_right = "id,when\n1,2024-01-01T00:00:01Z\n2,2024-01-01T00:00:04Z\n";
+        let exact_dates =
+            compare_delimited(near_left, near_right, &options().with_parse_dates(true)).unwrap();
+        assert_eq!(exact_dates.stats.changed, 2);
+        let within_one_second = compare_delimited(
+            near_left,
+            near_right,
+            &options().with_parse_dates(true).with_numeric_tolerance(1.0),
+        )
+        .unwrap();
+        assert_eq!(within_one_second.stats.equal, 1);
+        assert_eq!(within_one_second.stats.changed, 1);
+        assert_eq!(within_one_second.rows[0].kind, RowKind::Equal);
+        assert_eq!(within_one_second.rows[1].changed_columns, vec![1]);
     }
 }
