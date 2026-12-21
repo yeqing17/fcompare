@@ -256,7 +256,7 @@ impl Report {
         out.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n");
         out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
         let _ = writeln!(out, "<title>{}</title>", escape_html(&self.title));
-        out.push_str("<style>\n:root{color-scheme:light dark}body{font-family:system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem;line-height:1.45}table{border-collapse:collapse;width:100%;margin-top:.75rem}th,td{border:1px solid #8884;padding:.35rem .55rem;text-align:left;vertical-align:top}th{background:#8881}code{white-space:pre-wrap}.summary{list-style:none;padding:0}.summary li{padding:.2rem 0}footer{margin-top:2rem;color:#888;font-size:.85rem}\n</style>\n</head>\n<body>\n");
+        out.push_str("<style>\n:root{color-scheme:light dark}body{font-family:system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem;line-height:1.45}table{border-collapse:collapse;width:100%;margin-top:.75rem}th,td{border:1px solid #8884;padding:.35rem .55rem;text-align:left;vertical-align:top}th{background:#8881}code{white-space:pre-wrap}.summary{list-style:none;padding:0}.summary li{padding:.2rem 0}footer{margin-top:2rem;color:#888;font-size:.85rem}.report-controls{display:flex;gap:1rem;align-items:center;flex-wrap:wrap;margin:.75rem 0}.report-controls label{display:flex;gap:.4rem;align-items:center}.report-controls input[type=search]{min-width:16rem;padding:.35rem .55rem;border:1px solid #8886;border-radius:4px;background:transparent;color:inherit}#report-count{color:#888;font-size:.9rem}tr[hidden]{display:none}\n</style>\n</head>\n<body>\n");
         let _ = writeln!(out, "<h1>{}</h1>", escape_html(&self.title));
         if !self.subtitle.is_empty() {
             let _ = writeln!(out, "<p><em>{}</em></p>", escape_html(&self.subtitle));
@@ -274,13 +274,17 @@ impl Report {
             out.push_str("</ul>\n");
         }
         if !self.columns.is_empty() {
-            out.push_str("<h2>Details</h2>\n<table>\n<thead><tr>");
+            out.push_str("<h2>Details</h2>\n");
+            if !self.rows.is_empty() {
+                out.push_str("<div class=\"report-controls\"><label>Filter rows <input id=\"report-filter\" type=\"search\" placeholder=\"Search details…\" aria-label=\"Filter detail rows\"></label><label><input id=\"only-differences\" type=\"checkbox\"> Differences only</label><span id=\"report-count\" aria-live=\"polite\"></span></div>\n");
+            }
+            out.push_str("<table id=\"report-details\">\n<thead><tr>");
             for column in &self.columns {
                 let _ = write!(out, "<th>{}</th>", escape_html(column));
             }
             out.push_str("</tr></thead>\n<tbody>\n");
             for row in &self.rows {
-                out.push_str("<tr>");
+                let _ = write!(out, "<tr data-status=\"{}\">", escape_html(&row.status));
                 for index in 0..self.columns.len() {
                     let cell = row.cells.get(index).map(String::as_str).unwrap_or("");
                     let _ = write!(out, "<td>{}</td>", escape_html(cell).replace('\n', "<br>"));
@@ -295,6 +299,9 @@ impl Report {
                 let _ = writeln!(out, "<li>{}</li>", escape_html(note));
             }
             out.push_str("</ul>\n");
+        }
+        if !self.columns.is_empty() && !self.rows.is_empty() {
+            out.push_str("<script>\n(() => {\n  const table = document.getElementById('report-details');\n  if (!table) return;\n  const rows = Array.from(table.querySelectorAll('tbody tr'));\n  const query = document.getElementById('report-filter');\n  const onlyDifferences = document.getElementById('only-differences');\n  const count = document.getElementById('report-count');\n  const unchanged = new Set(['same', 'equal', 'identical', 'unchanged']);\n  const update = () => {\n    const needle = query.value.trim().toLowerCase();\n    const differencesOnly = onlyDifferences.checked;\n    let visible = 0;\n    for (const row of rows) {\n      const same = unchanged.has((row.dataset.status || '').trim().toLowerCase());\n      const matches = !needle || row.textContent.toLowerCase().includes(needle);\n      const show = matches && (!differencesOnly || !same);\n      row.hidden = !show;\n      if (show) visible += 1;\n    }\n    count.textContent = `${visible} / ${rows.length} rows`;\n  };\n  query.addEventListener('input', update);\n  onlyDifferences.addEventListener('change', update);\n  update();\n})();\n</script>\n");
         }
         let _ = writeln!(
             out,
@@ -793,7 +800,7 @@ mod tests {
         assert!(markdown.contains("| Field | Value |"));
         let html = report.render(ReportFormat::Html).unwrap();
         assert!(html.starts_with("<!doctype html>"));
-        assert!(html.contains("<table>"));
+        assert!(html.contains("<table id=\"report-details\">"));
         let json = report.render(ReportFormat::Json).unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(value["title"], "fcompare · Text comparison");
@@ -805,10 +812,27 @@ mod tests {
         report.push_row("x", ["<b>", "a & b"]);
         report.set_columns(["<c>", "d"]);
         let html = report.render_html();
-        assert!(!html.contains("<script>"));
+        assert!(!html.contains("<script>alert(1)"));
         assert!(html.contains("&lt;script&gt;"));
         assert!(html.contains("&lt;b&gt;"));
         assert!(html.contains("a &amp; b"));
+    }
+
+    #[test]
+    fn html_report_includes_client_side_detail_filters() {
+        let mut report = Report::new("Filterable report");
+        report.set_columns(["Status", "Name"]);
+        report.push_row("same", ["Ada"]);
+        report.push_row("changed", ["Grace"]);
+        report.push_row("Equal", ["Linus"]);
+        let html = report.render_html();
+        assert!(html.contains("id=\"report-filter\""));
+        assert!(html.contains("id=\"only-differences\""));
+        assert!(html.contains("id=\"report-count\""));
+        assert!(html.contains("<tr data-status=\"same\">"));
+        assert!(html.contains("<tr data-status=\"changed\">"));
+        assert!(html.contains("<tr data-status=\"Equal\">"));
+        assert!(html.contains("row.hidden = !show;"));
     }
 
     #[test]

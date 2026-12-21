@@ -29,7 +29,7 @@ fcompare 用 Rust + [CPUI](https://cpui.io/) 把常用对照工具收进一个�
 | 三路合并 | 自动合并非冲突区；逐冲突选左/右/两者/基线，或直接编辑完整结果并保存 |
 | 图像比较 | 像素差异、通道容差、忽略 alpha、缩放 50%–200%、平移与适配；按 EXIF 方向自动校正，显示亮度直方图、格式、解码色彩、位深、方向和文件大小 |
 | 十六进制 / MP3 / 版本号 | 字节级变更与 hunk；MP3 帧和 ID3 字段（含 APIC/PIC 封面元数据、内嵌封面预览与导出）；SemVer 与逐段版本差异 |
-| 桌面与 CLI | 中文界面、五个视图切换、快捷键导航、可复制路径/行/全文/记录/报告/结果；四种报告格式（text/Markdown/HTML/JSON）；本机会话库与最近记录 |
+| 桌面与 CLI | 中文界面、五个视图切换、快捷键导航、可复制路径/行/全文/记录/报告/结果；四种报告格式（text/Markdown/HTML/JSON；HTML 报告可在浏览器里离线筛选明细行）；本机会话库与最近记录 |
 
 ![三方合并](docs/screenshots/merge-zh.png)
 
@@ -115,7 +115,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --quiet
 ```
 
-当前共 **225 个测试**：核心 186、CLI 28、桌面 11。`push` 到 `main` 或 PR 时，[ci.yml](.github/workflows/ci.yml) 在 `windows-latest` 上执行以上检查并分别构建桌面端与 CLI；推送 `v*` 标签时，[release.yml](.github/workflows/release.yml) 校验版本、测试、构建并发布桌面端/CLI exe、ZIP 与 `SHA256SUMS`。示例：
+当前共 **226 个测试**：核心 187、CLI 28、桌面 11。`push` 到 `main` 或 PR 时，[ci.yml](.github/workflows/ci.yml) 在 `windows-latest` 上执行以上检查并分别构建桌面端与 CLI；推送 `v*` 标签时，[release.yml](.github/workflows/release.yml) 校验版本、测试、构建并发布桌面端/CLI exe、ZIP 与 `SHA256SUMS`。示例：
 
 ```bash
 git tag v0.1.0
