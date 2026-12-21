@@ -175,7 +175,8 @@ fcompare 已有 **8 个比较引擎（其中 ZIP 归档为只读比较并支持�
 | 归一体/标准化显示、token 列表、组件差异 | ✅ | 结果页展示 Normalized、Tokens、Component differences |
 | 兼容性判断（同主版本） | ✅ | 结果页提示 same major version — SemVer compatible |
 | 非版本字符串的错误提示 | ✅ | 返回错误并在输入区显示 |
-| 多列版本矩阵/排序列表 | — | 只比较一对版本字符串 |
+| 多版本排序 / 排名（API + CLI） | ✅ | `rank_versions` 返回排序条目（名次、原序号、输入、规范化文本、是否与上一项并列）及采用的方案；等值版本共享名次，下一名按竞争排名跳过（1、2、2、4），稳定排序保留并列项的输入顺序；空列表、空项和非法 SemVer 返回清晰错误。CLI：`fcompare-cli version-sort <VERSION>... [--version-scheme auto|semver|natural] [--json]`，支持词序在子命令前后的方案/JSON开关；text 或 JSON 输出，成功退出 0、用法/版本错误退出 2。参考：SemVer 输入 `v1.2.0 1.10.0 1.2.0 2.0.0-rc.1 1.2.0+build` 得名次 1、4、1、5、1；natural 输入 `item10 Item2 file1 FILE1 item2` 得 5、3、1、1、3。桌面 Version 结果页目前仍只做一对版本对照，未提供批量排名视图 |
+| 多列版本矩阵 | — | 桌面结果页只比较一对版本字符串；批量升序排名由上面的 API/CLI 提供 |
 
 ### 9. 三路合并（`fcompare-core::merge` + 桌面合并视图）
 

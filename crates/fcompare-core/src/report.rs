@@ -12,7 +12,7 @@ use crate::image_compare::{ImageComparison, ImageFileMetadata};
 use crate::mp3::Mp3Comparison;
 use crate::table::TableComparison;
 use crate::text::{RowKind, TextComparison};
-use crate::version::VersionComparison;
+use crate::version::{VersionComparison, VersionRanking};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReportFormat {
@@ -782,6 +782,54 @@ pub fn report_from_version(
     report
 }
 
+pub fn report_from_version_ranking(ranking: &VersionRanking) -> Report {
+    let tied = ranking
+        .entries
+        .iter()
+        .filter(|entry| entry.tied_with_previous)
+        .count();
+    let mut report = Report::new("fcompare · Version ranking").with_subtitle(format!(
+        "{} versions · ascending precedence · {}",
+        ranking.len(),
+        ranking.scheme.label()
+    ));
+    report.push_stat("Scheme", ranking.scheme.label().to_string());
+    report.push_stat("Inputs", ranking.len().to_string());
+    report.push_stat(
+        "Distinct precedence levels",
+        (ranking.len() - tied).to_string(),
+    );
+    report.push_stat("Tied with previous", tied.to_string());
+    report.set_columns([
+        "Rank",
+        "Original #",
+        "Input",
+        "Normalized",
+        "Tied with previous",
+    ]);
+    for entry in &ranking.entries {
+        report.push_row(
+            "same",
+            [
+                entry.rank.to_string(),
+                (entry.original_index + 1).to_string(),
+                entry.input.clone(),
+                entry.normalized.clone(),
+                if entry.tied_with_previous {
+                    "yes"
+                } else {
+                    "no"
+                }
+                .to_owned(),
+            ],
+        );
+    }
+    report.push_note(
+        "Versions are sorted ascending by precedence. Equivalent versions keep their input order and share a rank; the next distinct version skips the occupied positions (1, 2, 2, 4).",
+    );
+    report
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -975,5 +1023,64 @@ mod tests {
         let markdown = all.render_markdown();
         assert!(markdown.contains("ZIP archive comparison"));
         assert!(markdown.contains("only.txt"));
+    }
+
+    #[test]
+    fn version_ranking_report_preserves_ties_stability_and_columns() {
+        let ranking = crate::version::rank_versions(
+            &["1.10.0", "1.2.0", "v1.2.0", "2.0.0-rc.1"],
+            crate::version::VersionScheme::Auto,
+        )
+        .unwrap();
+        let report = report_from_version_ranking(&ranking);
+        assert_eq!(report.title, "fcompare · Version ranking");
+        assert_eq!(
+            report.subtitle,
+            "4 versions · ascending precedence · SemVer"
+        );
+        let stats = |label: &str| {
+            report
+                .summary
+                .iter()
+                .find(|stat| stat.label == label)
+                .map(|stat| stat.value.as_str())
+        };
+        assert_eq!(stats("Scheme"), Some("SemVer"));
+        assert_eq!(stats("Inputs"), Some("4"));
+        assert_eq!(stats("Distinct precedence levels"), Some("3"));
+        assert_eq!(stats("Tied with previous"), Some("1"));
+        assert_eq!(
+            report.columns,
+            [
+                "Rank",
+                "Original #",
+                "Input",
+                "Normalized",
+                "Tied with previous"
+            ]
+        );
+        let rows: Vec<Vec<&str>> = report
+            .rows
+            .iter()
+            .map(|row| row.cells.iter().map(String::as_str).collect())
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ["1", "2", "1.2.0", "1.2.0", "no"],
+                ["1", "3", "v1.2.0", "1.2.0", "yes"],
+                ["3", "1", "1.10.0", "1.10.0", "no"],
+                ["4", "4", "2.0.0-rc.1", "2.0.0-rc.1", "no"],
+            ]
+        );
+        assert!(report.rows.iter().all(|row| row.status == "same"));
+        assert!(report.notes.join(" ").contains("(1, 2, 2, 4)"));
+        let markdown = report.render(ReportFormat::Markdown).unwrap();
+        assert!(markdown.contains("fcompare · Version ranking"));
+        assert!(markdown.contains("Tied with previous"));
+        assert!(markdown.contains("v1.2.0"));
+        let json: serde_json::Value =
+            serde_json::from_str(&report.render(ReportFormat::Json).unwrap()).unwrap();
+        assert_eq!(json["rows"][1]["cells"][4], "yes");
     }
 }

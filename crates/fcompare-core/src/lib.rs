@@ -59,7 +59,7 @@ pub use patch::{PatchOutcome, PatchStats, apply_unified_patch};
 pub use report::{
     Report, ReportFormat, ReportRow, ReportStat, report_from_archive, report_from_folder,
     report_from_image, report_from_mp3, report_from_table, report_from_text, report_from_version,
-    write_report,
+    report_from_version_ranking, write_report,
 };
 pub use session::{
     CompareMode, RecentEntry, RecentFiles, SAVED_SESSION_NAME_MAX_CHARS, SESSION_LIBRARY_VERSION,
@@ -86,7 +86,10 @@ pub use text::{
     validate_ignore_line_regexes, write_text_preserving_encoding,
     write_text_preserving_encoding_with_backup,
 };
-pub use version::{VersionComparison, VersionScheme, compare_versions};
+pub use version::{
+    VersionComparison, VersionRankEntry, VersionRanking, VersionScheme, compare_versions,
+    rank_versions,
+};
 pub use xlsx::{
     XlsxSheet, compare_xlsx_files, is_xlsx_path, read_xlsx_first_sheet, read_xlsx_sheet,
 };

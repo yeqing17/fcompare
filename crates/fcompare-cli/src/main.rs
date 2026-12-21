@@ -8,9 +8,9 @@ use fcompare_core::{
     TableCompareOptions, TextCompareOptions, TextEncodingChoice, VersionScheme, compare_archives,
     compare_folders, compare_images, compare_mp3, compare_table_files, compare_text_with,
     compare_versions, guess_pair_delimiter, hex, is_json_table_path, is_xlsx_path, merge,
-    read_text, read_text_with_encoding, report_from_archive, report_from_folder, report_from_image,
-    report_from_mp3, report_from_table, report_from_text, report_from_version, unified_diff,
-    validate_ignore_line_regexes, write_report,
+    rank_versions, read_text, read_text_with_encoding, report_from_archive, report_from_folder,
+    report_from_image, report_from_mp3, report_from_table, report_from_text, report_from_version,
+    report_from_version_ranking, unified_diff, validate_ignore_line_regexes, write_report,
 };
 use fcompare_core::{
     SyncBackupRecord, SyncDirection, apply_sync_with_backups, list_sync_backup_records, plan_sync,
@@ -214,6 +214,21 @@ enum Command {
         /// Permanently delete the older restore points
         #[arg(long)]
         apply: bool,
+    },
+    /// Sort multiple versions ascending and give equivalent versions a shared rank
+    #[command(
+        long_about = "Rank VERSION strings in ascending precedence using SemVer 2.0.0 or natural ordering.\n\nAuto (the default) chooses SemVer only when every VERSION looks SemVer-compatible; otherwise the whole list uses natural ordering. Equivalent versions keep their input order and share a competition rank (1, 2, 2, 4). Use --json for a structured report. Exit codes: 0 = ranking printed, 2 = invalid version, empty input, or invalid scheme."
+    )]
+    VersionSort {
+        /// Version strings to rank (quote values containing spaces)
+        #[arg(value_name = "VERSION", required = true)]
+        versions: Vec<String>,
+        /// Scheme: auto, semver or natural
+        #[arg(long, value_name = "SCHEME")]
+        version_scheme: Option<String>,
+        /// Print the ranking as structured JSON
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -1599,6 +1614,21 @@ fn run_merge(
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Some(Command::VersionSort {
+        versions,
+        version_scheme,
+        json,
+    }) = &cli.command
+    {
+        let scheme = version_scheme.as_deref().unwrap_or(&cli.version_scheme);
+        return match run_version_sort(versions, scheme, *json || cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("fcompare: {message}");
+                ExitCode::from(2)
+            }
+        };
+    }
     if let Some(Command::Merge {
         base,
         left,
@@ -1839,6 +1869,26 @@ fn unused_imports_guard() {
     let _ = merge::merge_three_way;
 }
 
+fn render_version_sort(versions: &[String], version_scheme: &str, json: bool) -> Result<String> {
+    let scheme = parse_scheme(version_scheme)?;
+    let ranking = rank_versions(versions, scheme)?;
+    let report = report_from_version_ranking(&ranking);
+    report.render(if json {
+        ReportFormat::Json
+    } else {
+        ReportFormat::Text
+    })
+}
+
+fn run_version_sort(versions: &[String], version_scheme: &str, json: bool) -> Result<()> {
+    let rendered = render_version_sort(versions, version_scheme, json)?;
+    print!("{rendered}");
+    if !rendered.ends_with('\n') {
+        println!();
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1852,6 +1902,103 @@ mod tests {
         );
         assert!(parse_columns("0,x", "--compare-columns").is_err());
         assert!(parse_columns(" , ", "--compare-columns").is_err());
+    }
+
+    #[test]
+    fn version_sort_command_accepts_local_or_global_scheme_and_json() {
+        let local = Cli::try_parse_from([
+            "fcompare",
+            "version-sort",
+            "--version-scheme",
+            "natural",
+            "--json",
+            "item10",
+            "Item2",
+            "item2",
+        ])
+        .expect("version-sort flags should parse");
+        assert!(!local.json);
+        assert_eq!(local.version_scheme, "auto");
+        let Some(Command::VersionSort {
+            versions,
+            version_scheme,
+            json,
+        }) = local.command
+        else {
+            panic!("version-sort should parse into its command");
+        };
+        assert_eq!(versions, ["item10", "Item2", "item2"]);
+        assert_eq!(version_scheme.as_deref(), Some("natural"));
+        assert!(json);
+
+        let global = Cli::try_parse_from([
+            "fcompare",
+            "--version-scheme",
+            "semver",
+            "--json",
+            "version-sort",
+            "1.0.0",
+            "1.0.0-rc.1",
+        ])
+        .expect("global flags before version-sort should parse");
+        assert_eq!(global.version_scheme, "semver");
+        assert!(global.json);
+        let Some(Command::VersionSort {
+            versions,
+            version_scheme,
+            json,
+        }) = global.command
+        else {
+            panic!("version-sort should parse into its command");
+        };
+        let effective_scheme = version_scheme.as_deref().unwrap_or(&global.version_scheme);
+        assert_eq!(effective_scheme, "semver");
+        assert!(json || global.json);
+        assert_eq!(versions, ["1.0.0", "1.0.0-rc.1"]);
+        assert!(Cli::try_parse_from(["fcompare", "version-sort"]).is_err());
+    }
+
+    #[test]
+    fn version_sort_render_is_stable_and_exposes_json_and_text_forms() {
+        let versions = ["1.10.0", "1.2.0", "v1.2.0", "2.0.0-rc.1"]
+            .map(String::from)
+            .to_vec();
+        let text = render_version_sort(&versions, "auto", false).unwrap();
+        assert!(text.contains("fcompare · Version ranking"));
+        assert!(text.contains("1.2.0"));
+        assert!(text.contains("1.10.0"));
+        assert!(text.contains("2.0.0-rc.1"));
+        assert!(text.find("1.2.0").unwrap() < text.find("1.10.0").unwrap());
+
+        let json = render_version_sort(&versions, "auto", true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["title"], "fcompare · Version ranking");
+        assert_eq!(value["summary"][0]["value"], "SemVer");
+        assert_eq!(value["summary"][2]["value"], "3");
+        assert_eq!(value["summary"][3]["value"], "1");
+        let rows = value["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0]["cells"][0], "1");
+        assert_eq!(rows[0]["cells"][1], "2");
+        assert_eq!(rows[0]["cells"][2], "1.2.0");
+        assert_eq!(rows[0]["cells"][4], "no");
+        assert_eq!(rows[1]["cells"][0], "1");
+        assert_eq!(rows[1]["cells"][1], "3");
+        assert_eq!(rows[1]["cells"][2], "v1.2.0");
+        assert_eq!(rows[1]["cells"][4], "yes");
+        assert_eq!(rows[2]["cells"][0], "3");
+        assert_eq!(rows[2]["cells"][2], "1.10.0");
+        assert_eq!(rows[3]["cells"][0], "4");
+        assert_eq!(rows[3]["cells"][2], "2.0.0-rc.1");
+
+        let natural_versions = ["item10", "Item2", "file1", "FILE1", "item2"].map(String::from);
+        let natural = render_version_sort(&natural_versions, "natural", false).unwrap();
+        assert!(natural.contains("Natural"));
+        assert!(natural.find("FILE1") < natural.find("item10"));
+        let error = render_version_sort(&["1.0.0".into(), "1.0.0-".into()], "semver", false)
+            .expect_err("invalid SemVer should fail")
+            .to_string();
+        assert!(error.contains("empty prerelease"), "{error}");
     }
 
     #[test]

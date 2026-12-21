@@ -528,6 +528,129 @@ pub fn natural_cmp(left: &str, right: &str) -> Ordering {
     left_tokens.len().cmp(&right_tokens.len())
 }
 
+/// One entry in an ascending version ranking.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionRankEntry {
+    /// 1-based competition rank: equivalent versions share a rank and the next
+    /// distinct version skips the occupied positions (1, 2, 2, 4).
+    pub rank: usize,
+    /// 0-based position in the input list.
+    pub original_index: usize,
+    /// The input text as provided by the caller.
+    pub input: String,
+    /// The normalized form used for display and diagnostics.
+    pub normalized: String,
+    /// Whether this entry has the same precedence as the preceding ranked entry.
+    pub tied_with_previous: bool,
+}
+
+/// Ascending ranking built from the same SemVer or natural-order rules used by
+/// [`compare_versions`]. Auto uses SemVer only when every input looks like
+/// SemVer; otherwise it ranks the whole list with natural ordering.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionRanking {
+    /// The concrete scheme chosen for the whole list (never Auto).
+    pub scheme: VersionScheme,
+    pub entries: Vec<VersionRankEntry>,
+}
+
+impl VersionRanking {
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+fn ordering_from_version(ordering: VersionOrdering) -> Ordering {
+    match ordering {
+        VersionOrdering::Less => Ordering::Less,
+        VersionOrdering::Equal => Ordering::Equal,
+        VersionOrdering::Greater => Ordering::Greater,
+    }
+}
+
+/// Sorts versions ascending and assigns competition ranks. Equivalent versions
+/// keep their relative input order and share a rank. Empty lists, empty entries
+/// and versions invalid for an explicitly selected scheme are rejected.
+pub fn rank_versions<S: AsRef<str>>(
+    versions: &[S],
+    scheme: VersionScheme,
+) -> Result<VersionRanking> {
+    if versions.is_empty() {
+        return Err(error("at least one version string is required"));
+    }
+    for (position, version) in versions.iter().enumerate() {
+        if version.as_ref().trim().is_empty() {
+            return Err(error(format!(
+                "version at position {} is empty",
+                position + 1
+            )));
+        }
+    }
+
+    let resolved = match scheme {
+        VersionScheme::Auto => {
+            if versions
+                .iter()
+                .all(|version| looks_semver(version.as_ref()))
+            {
+                VersionScheme::SemVer
+            } else {
+                VersionScheme::Natural
+            }
+        }
+        other => other,
+    };
+
+    // Validate every entry and collect its canonical representation before
+    // sorting so the comparator itself cannot fail midway through the list.
+    let mut normalized = Vec::with_capacity(versions.len());
+    for version in versions {
+        normalized
+            .push(compare_versions(version.as_ref(), version.as_ref(), resolved)?.left_normalized);
+    }
+
+    let mut order: Vec<usize> = (0..versions.len()).collect();
+    order.sort_by(|&left, &right| {
+        compare_versions(versions[left].as_ref(), versions[right].as_ref(), resolved)
+            .map(|comparison| ordering_from_version(comparison.ordering))
+            .unwrap_or(Ordering::Equal)
+    });
+
+    let mut entries = Vec::with_capacity(versions.len());
+    let mut current_rank = 0_usize;
+    for (position, &index) in order.iter().enumerate() {
+        let tied_with_previous = if position == 0 {
+            false
+        } else {
+            let previous = order[position - 1];
+            compare_versions(
+                versions[previous].as_ref(),
+                versions[index].as_ref(),
+                resolved,
+            )?
+            .is_equivalent()
+        };
+        if position == 0 || !tied_with_previous {
+            current_rank = position + 1;
+        }
+        entries.push(VersionRankEntry {
+            rank: current_rank,
+            original_index: index,
+            input: versions[index].as_ref().to_owned(),
+            normalized: normalized[index].clone(),
+            tied_with_previous,
+        });
+    }
+    Ok(VersionRanking {
+        scheme: resolved,
+        entries,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -645,5 +768,87 @@ mod tests {
             vec!["patch", "prerelease"]
         );
         assert_eq!(result.differences[0].to_string(), "patch: 1 ≠ 4");
+    }
+
+    #[test]
+    fn version_ranking_sorts_semver_and_groups_ties_stably() {
+        let ranking = rank_versions(
+            &["1.10.0", "v1.2.0", "1.2.0", "1.2.0+build", "2.0.0-rc.1"],
+            VersionScheme::Auto,
+        )
+        .unwrap();
+        assert_eq!(ranking.scheme, VersionScheme::SemVer);
+        assert_eq!(ranking.len(), 5);
+        assert!(!ranking.is_empty());
+        let summary: Vec<_> = ranking
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.rank,
+                    entry.original_index,
+                    entry.input.as_str(),
+                    entry.normalized.as_str(),
+                    entry.tied_with_previous,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (1, 1, "v1.2.0", "1.2.0", false),
+                (1, 2, "1.2.0", "1.2.0", true),
+                (1, 3, "1.2.0+build", "1.2.0+build", true),
+                (4, 0, "1.10.0", "1.10.0", false),
+                (5, 4, "2.0.0-rc.1", "2.0.0-rc.1", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn version_ranking_falls_back_to_natural_order_for_a_mixed_list() {
+        let ranking = rank_versions(
+            &["item10", "Item2", "file1", "FILE1", "item2"],
+            VersionScheme::Auto,
+        )
+        .unwrap();
+        assert_eq!(ranking.scheme, VersionScheme::Natural);
+        let order: Vec<_> = ranking
+            .entries
+            .iter()
+            .map(|entry| (entry.rank, entry.original_index, entry.tied_with_previous))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                (1, 2, false),
+                (1, 3, true),
+                (3, 1, false),
+                (3, 4, true),
+                (5, 0, false),
+            ]
+        );
+        assert_eq!(ranking.entries[0].normalized, "file.1");
+        assert_eq!(ranking.entries[1].normalized, "FILE.1");
+        assert_eq!(ranking.entries[2].input, "Item2");
+    }
+
+    #[test]
+    fn version_ranking_rejects_empty_lists_and_invalid_entries() {
+        let empty: [&str; 0] = [];
+        assert_eq!(
+            rank_versions(&empty, VersionScheme::Auto)
+                .unwrap_err()
+                .to_string(),
+            "at least one version string is required"
+        );
+        assert_eq!(
+            rank_versions(&["1.0.0", "  "], VersionScheme::Auto)
+                .unwrap_err()
+                .to_string(),
+            "version at position 2 is empty"
+        );
+        assert!(rank_versions(&["1.0.0", "1.x.0"], VersionScheme::SemVer).is_err());
+        assert!(rank_versions(&["1.0.0", "1.0.0-"], VersionScheme::SemVer).is_err());
     }
 }
