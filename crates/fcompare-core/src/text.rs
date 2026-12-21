@@ -1337,6 +1337,117 @@ pub fn list_text_backup_records(backup_parent: &Path) -> Vec<TextBackupRecord> {
     records
 }
 
+/// Return the managed text restore points that an explicit retention pass would
+/// remove. Restore points are individual safety copies, newest first; the
+/// newest `keep_restore_points` entries are retained. This is a pure planning
+/// function and never touches the file system.
+pub fn text_backup_prune_candidates(
+    records: &[TextBackupRecord],
+    keep_restore_points: usize,
+) -> Vec<TextBackupRecord> {
+    let mut ordered = records.to_vec();
+    ordered.sort_by(|left, right| {
+        right
+            .created_at_ms
+            .cmp(&left.created_at_ms)
+            .then_with(|| left.backup.backup_path.cmp(&right.backup.backup_path))
+    });
+    ordered.into_iter().skip(keep_restore_points).collect()
+}
+
+/// Counts returned after an explicit text restore-point retention pass.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TextPruneOutcome {
+    pub removed_restore_points: usize,
+    pub kept_restore_points: usize,
+}
+
+/// Permanently delete old, manifest-backed text restore points, retaining the
+/// newest `keep_restore_points` entries as defined by
+/// [`text_backup_prune_candidates`].
+///
+/// Only records with a valid manifest and an existing safety copy are
+/// considered. Legacy folders and malformed manifests are left untouched.
+/// Each safety-copy folder is verified to be a direct, non-symlink child of
+/// `backup_parent` before removal. The folder is deleted before its manifest,
+/// so an interrupted removal cannot leave a partial folder that looks
+/// restorable. There is no transaction: if a later removal fails, the error
+/// reports how many restore points were already removed.
+pub fn prune_text_backups(
+    backup_parent: &Path,
+    keep_restore_points: usize,
+) -> std::result::Result<TextPruneOutcome, String> {
+    let parent = std::fs::canonicalize(backup_parent)
+        .map_err(|error| format!("locate backup folder {}: {error}", backup_parent.display()))?;
+    if !parent.is_dir() {
+        return Err(format!(
+            "backup location is not a folder: {}",
+            backup_parent.display()
+        ));
+    }
+    let records = list_text_backup_records(&parent);
+    let candidates = text_backup_prune_candidates(&records, keep_restore_points);
+    let kept_restore_points = records.len().saturating_sub(candidates.len());
+    let mut removed_restore_points = 0usize;
+
+    for record in &candidates {
+        let backup_path = &record.backup.backup_path;
+        let backup_folder = backup_path.parent().ok_or_else(|| {
+            format!(
+                "refusing to prune a text restore point without a backup folder: {}",
+                backup_path.display()
+            )
+        })?;
+        let metadata = std::fs::symlink_metadata(backup_folder).map_err(|error| {
+            format!(
+                "inspect text restore point {} before pruning: {error}",
+                backup_folder.display()
+            )
+        })?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(format!(
+                "refusing to prune a text restore point that is not a real folder: {}",
+                backup_folder.display()
+            ));
+        }
+        let canonical_folder = std::fs::canonicalize(backup_folder).map_err(|error| {
+            format!(
+                "locate text restore point {} before pruning: {error}",
+                backup_folder.display()
+            )
+        })?;
+        if canonical_folder.parent() != Some(parent.as_path()) {
+            return Err(format!(
+                "refusing to prune a text restore point outside the backup folder: {}",
+                backup_folder.display()
+            ));
+        }
+        if let Err(error) = std::fs::remove_dir_all(&canonical_folder) {
+            return Err(format!(
+                "remove text restore point {}: {error}; {removed_restore_points} text restore point(s) were already removed",
+                backup_folder.display()
+            ));
+        }
+        let manifest_path = text_backup_metadata_path(&canonical_folder);
+        match std::fs::remove_file(&manifest_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "text restore point {} was removed but its metadata could not be deleted: {error}; {removed_restore_points} text restore point(s) were already removed",
+                    backup_folder.display()
+                ));
+            }
+        }
+        removed_restore_points += 1;
+    }
+
+    Ok(TextPruneOutcome {
+        removed_restore_points,
+        kept_restore_points,
+    })
+}
+
 /// Restores the exact original bytes saved by
 /// [`write_text_preserving_encoding_with_backup`].
 pub fn restore_text_backup(backup: &TextWriteBackup) -> Result<()> {
@@ -1836,6 +1947,87 @@ mod tests {
 
         std::fs::remove_file(&valid.backup_path).unwrap();
         assert!(list_text_backup_records(&backup_parent).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn text_backup_pruning_keeps_newest_and_preserves_unmanaged_folders() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "fcompare-text-backup-prune-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("sample.txt");
+        let backup_parent = root.join("backups");
+        std::fs::write(&target, "original\n").unwrap();
+
+        for next in ["first edit\n", "second edit\n", "third edit\n"] {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            write_text_preserving_encoding_with_backup(&target, next, &backup_parent).unwrap();
+        }
+        let legacy = backup_parent.join("legacy-text-backup");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("sample.txt"), b"legacy bytes").unwrap();
+        let malformed = backup_parent.join("text-backup-broken.fcompare-text-backup.json");
+        std::fs::write(&malformed, b"not json").unwrap();
+
+        let records = list_text_backup_records(&backup_parent);
+        assert_eq!(records.len(), 3);
+        assert!(records[0].created_at_ms > records[1].created_at_ms);
+        assert!(records[1].created_at_ms > records[2].created_at_ms);
+        let candidates = text_backup_prune_candidates(&records, 1);
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0], records[1]);
+        assert_eq!(candidates[1], records[2]);
+        assert!(text_backup_prune_candidates(&records, 99).is_empty());
+        assert_eq!(list_text_backup_records(&backup_parent).len(), 3);
+
+        let outcome = prune_text_backups(&backup_parent, 1).unwrap();
+        assert_eq!(outcome.removed_restore_points, 2);
+        assert_eq!(outcome.kept_restore_points, 1);
+        let remaining = list_text_backup_records(&backup_parent);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0], records[0]);
+        assert!(remaining[0].backup.backup_path.is_file());
+        for removed in &candidates {
+            assert!(!removed.backup.backup_path.exists());
+            assert!(
+                !removed
+                    .backup
+                    .backup_path
+                    .parent()
+                    .unwrap()
+                    .with_file_name(format!(
+                        "{}{}",
+                        removed
+                            .backup
+                            .backup_path
+                            .parent()
+                            .unwrap()
+                            .file_name()
+                            .unwrap()
+                            .to_string_lossy(),
+                        TEXT_BACKUP_METADATA_SUFFIX
+                    ))
+                    .exists()
+            );
+        }
+        assert!(legacy.exists());
+        assert!(malformed.exists());
+
+        let outcome = prune_text_backups(&backup_parent, 99).unwrap();
+        assert_eq!(outcome.removed_restore_points, 0);
+        assert_eq!(outcome.kept_restore_points, 1);
+        let outcome = prune_text_backups(&backup_parent, 0).unwrap();
+        assert_eq!(outcome.removed_restore_points, 1);
+        assert_eq!(outcome.kept_restore_points, 0);
+        assert!(list_text_backup_records(&backup_parent).is_empty());
+        assert!(legacy.exists());
+        assert!(malformed.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

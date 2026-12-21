@@ -78,11 +78,12 @@ pub use table::{
 };
 pub use text::{
     ChangeHunk, DiffStats, RowKind, Segment, TEXT_BACKUP_METADATA_SUFFIX, TextBackupRecord,
-    TextCompareOptions, TextComparison, TextEncoding, TextEncodingChoice, TextRow,
-    TextTransferDirection, TextWriteBackup, compare_text, compare_text_with, decode_text,
-    decode_text_with, detect_text_encoding, encode_text, list_text_backup_records, read_text,
-    read_text_with_encoding, replace_text_line, restore_text_backup, text_line, transfer_hunk,
-    unified_diff, validate_ignore_line_regexes, write_text_preserving_encoding,
+    TextCompareOptions, TextComparison, TextEncoding, TextEncodingChoice, TextPruneOutcome,
+    TextRow, TextTransferDirection, TextWriteBackup, compare_text, compare_text_with, decode_text,
+    decode_text_with, detect_text_encoding, encode_text, list_text_backup_records,
+    prune_text_backups, read_text, read_text_with_encoding, replace_text_line, restore_text_backup,
+    text_backup_prune_candidates, text_line, transfer_hunk, unified_diff,
+    validate_ignore_line_regexes, write_text_preserving_encoding,
     write_text_preserving_encoding_with_backup,
 };
 pub use version::{VersionComparison, VersionScheme, compare_versions};

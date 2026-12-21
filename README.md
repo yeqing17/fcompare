@@ -22,7 +22,7 @@ fcompare 用 Rust + [CPUI](https://cpui.io/) 把常用对照工具收进一个�
 
 | 模式 | 主要能力 |
 | --- | --- |
-| 文本比较 | 行/词级差异、EOL 提示；忽略大小写、空白、空行、换行风格及自定义通配/正则行；行内筛选、`.*` 正则筛选；全量/差异/相同/上下文/次要五种视图；逐 hunk 写回、撤销/重做、单行与全文编辑、补丁生成与严格应用、安全副本和跨重启恢复点；支持 UTF-8、UTF-16、GBK、Big5、Shift_JIS 等编码 |
+| 文本比较 | 行/词级差异、EOL 提示；忽略大小写、空白、空行、换行风格及自定义通配/正则行；行内筛选、`.*` 正则筛选；全量/差异/相同/上下文/次要五种视图；逐 hunk 写回、撤销/重做、单行与全文编辑、补丁生成与严格应用、安全副本和跨重启恢复点（可显式保留最新 1/5/10/20 份并清理旧记录）；支持 UTF-8、UTF-16、GBK、Big5、Shift_JIS 等编码 |
 | 文件夹比较 | 递归、隐藏文件、按内容或快速比较、包含/排除 glob、时间容差、按文本编码比较；可选探测重命名；单向镜像和双向较新覆盖同步（确认后执行，写前快照、Undo、恢复点管理） |
 | ZIP 归档 | 只读比较目录条目；条目预览、校验单个导出、整个归档安全提取 |
 | 表格比较 | CSV / TSV / JSON / JSON Lines / XLSX（可选工作表）；表头、键列、比较列、记录明细；数值绝对/相对容差、按列阈值和覆盖；启用容差时识别千分位与 `%` |
@@ -82,6 +82,8 @@ fcompare-cli backups --backup-dir backups
 fcompare-cli restore <GROUP_OR_SNAPSHOT> --backup-dir backups --apply
 fcompare-cli text-backups --backup-dir backups
 fcompare-cli text-restore <INDEX_OR_BACKUP_NAME> --backup-dir backups --apply
+fcompare-cli text-prune --keep 5 --backup-dir backups
+fcompare-cli text-prune --keep 5 --backup-dir backups --apply
 
 # 图像、归档提取
 fcompare-cli --mode image --tolerance 12 --ignore-alpha a.png b.png
@@ -111,7 +113,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --quiet
 ```
 
-当前共 **210 个测试**：核心 176、CLI 25、桌面 9。`push` 到 `main` 或 PR 时，[ci.yml](.github/workflows/ci.yml) 在 `windows-latest` 上执行以上检查并分别构建桌面端与 CLI；推送 `v*` 标签时，[release.yml](.github/workflows/release.yml) 校验版本、测试、构建并发布桌面端/CLI exe、ZIP 与 `SHA256SUMS`。示例：
+当前共 **212 个测试**：核心 177、CLI 26、桌面 9。`push` 到 `main` 或 PR 时，[ci.yml](.github/workflows/ci.yml) 在 `windows-latest` 上执行以上检查并分别构建桌面端与 CLI；推送 `v*` 标签时，[release.yml](.github/workflows/release.yml) 校验版本、测试、构建并发布桌面端/CLI exe、ZIP 与 `SHA256SUMS`。示例：
 
 ```bash
 git tag v0.1.0

@@ -15,7 +15,10 @@ use fcompare_core::{
     SyncBackupRecord, SyncDirection, apply_sync_with_backups, list_sync_backup_records, plan_sync,
     restore_sync_backups,
 };
-use fcompare_core::{TextBackupRecord, list_text_backup_records, restore_text_backup};
+use fcompare_core::{
+    TextBackupRecord, list_text_backup_records, prune_text_backups, restore_text_backup,
+    text_backup_prune_candidates,
+};
 use fcompare_core::{
     apply_unified_patch, extract_archive_all, extract_archive_entry, list_archive,
     write_text_preserving_encoding_with_backup,
@@ -180,6 +183,21 @@ enum Command {
         #[arg(long, value_name = "DIR")]
         backup_dir: Option<PathBuf>,
         /// Write the recorded original bytes back to the target file
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Preview or permanently remove old saved text restore points
+    #[command(
+        long_about = "Delete old manifest-backed text restore points while keeping the newest N entries.\n\nWithout --apply this is a read-only preview of the folders that would be removed. With --apply the older safety-copy folders and their metadata are permanently deleted; legacy folders and malformed manifests are left untouched. Exit codes: 0 = preview printed or pruning completed, 2 = invalid usage or pruning error."
+    )]
+    TextPrune {
+        /// Number of newest text restore points to keep (at least 1)
+        #[arg(long, default_value_t = 5, value_name = "N")]
+        keep: usize,
+        /// Backup parent folder containing restore points (default: fcompare's backups folder)
+        #[arg(long, value_name = "DIR")]
+        backup_dir: Option<PathBuf>,
+        /// Permanently delete the older restore points
         #[arg(long)]
         apply: bool,
     },
@@ -1284,6 +1302,58 @@ fn run_text_restore(
     Ok(())
 }
 
+fn run_text_prune(
+    keep: usize,
+    backup_dir: Option<&Path>,
+    apply: bool,
+) -> std::result::Result<(), String> {
+    if keep == 0 {
+        return Err(
+            "--keep must be at least 1; refusing to remove every text restore point".to_owned(),
+        );
+    }
+    let parent = backup_parent_for_cli(backup_dir);
+    let records = list_text_backup_records(&parent);
+    let candidates = text_backup_prune_candidates(&records, keep);
+    let kept = records.len().saturating_sub(candidates.len());
+    println!(
+        "fcompare text-prune — {}",
+        if apply { "apply" } else { "dry run" }
+    );
+    println!("Backup folder: {}", parent.display());
+    println!(
+        "Saved text restore points: {}; keep newest {}; remove {}; retain {}.",
+        records.len(),
+        keep,
+        candidates.len(),
+        kept
+    );
+    for record in &candidates {
+        println!(
+            "  Remove: {} ({} bytes, target {})",
+            text_backup_name(record),
+            record.backup.original_bytes,
+            record.backup.target_path.display()
+        );
+    }
+    if candidates.is_empty() {
+        println!("Nothing to prune.");
+        return Ok(());
+    }
+    if !apply {
+        println!(
+            "Dry run only: nothing was deleted. Re-run with --apply to permanently remove these restore points."
+        );
+        return Ok(());
+    }
+    let outcome = prune_text_backups(&parent, keep)?;
+    println!(
+        "Prune complete: removed {} old text restore point(s); kept {} text restore point(s). Unmanaged legacy folders were not touched.",
+        outcome.removed_restore_points, outcome.kept_restore_points
+    );
+    Ok(())
+}
+
 fn run_extract(
     archive: &Path,
     wanted: &str,
@@ -1598,6 +1668,20 @@ fn main() -> ExitCode {
     }) = &cli.command
     {
         return match run_text_restore(selector, backup_dir.as_deref(), *apply) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("fcompare: {message}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    if let Some(Command::TextPrune {
+        keep,
+        backup_dir,
+        apply,
+    }) = &cli.command
+    {
+        return match run_text_prune(*keep, backup_dir.as_deref(), *apply) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("fcompare: {message}");
@@ -2364,6 +2448,57 @@ mod tests {
         );
         let error = run_text_restore("99", Some(&backup_dir), true).unwrap_err();
         assert!(error.contains("out of range"), "{error}");
+    }
+
+    #[test]
+    fn text_prune_cli_keeps_newest_dry_run_is_read_only_and_rejects_zero() {
+        let dir = scratch_dir("text-prune-cli");
+        let backup_dir = dir.join("backups");
+        let target = dir.join("note.txt");
+        std::fs::write(&target, "original\n").unwrap();
+        for next in ["first edit\n", "second edit\n", "third edit\n"] {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            write_text_preserving_encoding_with_backup(&target, next, &backup_dir).unwrap();
+        }
+        assert_eq!(list_text_backup_records(&backup_dir).len(), 3);
+
+        let expected_backup_dir = backup_dir.clone();
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "text-prune",
+            "--keep",
+            "1",
+            "--backup-dir",
+            backup_dir.to_str().unwrap(),
+            "--apply",
+        ])
+        .expect("text-prune command should parse");
+        match cli.command {
+            Some(Command::TextPrune {
+                keep,
+                backup_dir,
+                apply,
+            }) => {
+                assert_eq!(keep, 1);
+                assert_eq!(backup_dir.as_deref(), Some(expected_backup_dir.as_path()));
+                assert!(apply);
+            }
+            other => panic!("expected TextPrune command, got {other:?}"),
+        }
+
+        run_text_prune(1, Some(&backup_dir), false).unwrap();
+        assert_eq!(
+            list_text_backup_records(&backup_dir).len(),
+            3,
+            "dry-run text prune must not delete anything"
+        );
+        assert!(
+            run_text_prune(0, Some(&backup_dir), true)
+                .unwrap_err()
+                .contains("--keep must be at least 1")
+        );
+        run_text_prune(1, Some(&backup_dir), true).unwrap();
+        assert_eq!(list_text_backup_records(&backup_dir).len(), 1);
     }
 
     #[test]

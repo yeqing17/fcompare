@@ -18,10 +18,10 @@ use fcompare_core::{
     SyncDirection, SyncOutcome, SyncPlan, TextBackupRecord, TextComparison, TextTransferDirection,
     TextWriteBackup, VersionComparison, ViewFilter, apply_sync, apply_sync_with_backups,
     apply_unified_patch, extract_archive_all, extract_archive_entry, list_sync_backup_records,
-    list_text_backup_records, preview_archive_entry, prune_sync_backups, read_text_with_encoding,
-    restore_sync_backup, restore_sync_backup_group, restore_sync_backups, restore_text_backup,
-    sync_backup_prune_candidates, transfer_hunk, validate_sync_plan_targets, write_report,
-    write_text_preserving_encoding_with_backup,
+    list_text_backup_records, preview_archive_entry, prune_sync_backups, prune_text_backups,
+    read_text_with_encoding, restore_sync_backup, restore_sync_backup_group, restore_sync_backups,
+    restore_text_backup, sync_backup_prune_candidates, text_backup_prune_candidates, transfer_hunk,
+    validate_sync_plan_targets, write_report, write_text_preserving_encoding_with_backup,
 };
 
 use crate::config::{self, ThemeChoice};
@@ -161,13 +161,31 @@ impl Default for SyncHistoryState {
 /// State for the persistent text safety-copy dialog. Successive restarts keep
 /// these restore points because they are read from manifests under the config
 /// folder instead of the in-memory Undo stack.
-#[derive(Default)]
 pub struct TextHistoryState {
     pub records: Vec<TextBackupRecord>,
     pub selected: Option<usize>,
     pub acknowledged: bool,
     pub message: Option<String>,
     pub error: Option<String>,
+    /// Number of newest text restore points retained by the explicit prune action.
+    pub keep_restore_points: usize,
+    pub confirm_prune: bool,
+    pub prune_acknowledged: bool,
+}
+
+impl Default for TextHistoryState {
+    fn default() -> Self {
+        Self {
+            records: Vec::new(),
+            selected: None,
+            acknowledged: false,
+            message: None,
+            error: None,
+            keep_restore_points: 5,
+            confirm_prune: false,
+            prune_acknowledged: false,
+        }
+    }
 }
 
 /// Input state for the named saved-session library dialog.
@@ -449,6 +467,13 @@ pub const SYNC_RETENTION_OPTIONS: [(usize, &str); 4] = [
     (5, "保留最新 5 组同步"),
     (10, "保留最新 10 组同步"),
     (20, "保留最新 20 组同步"),
+];
+
+pub const TEXT_RETENTION_OPTIONS: [(usize, &str); 4] = [
+    (1, "保留最新 1 个文本恢复点"),
+    (5, "保留最新 5 个文本恢复点"),
+    (10, "保留最新 10 个文本恢复点"),
+    (20, "保留最新 20 个文本恢复点"),
 ];
 
 pub struct FCompareApp {
@@ -1071,6 +1096,37 @@ impl FCompareApp {
                 self.sync_history.prune_acknowledged = false;
                 self.sync_history.message = None;
                 self.sync_history.error = Some(format!("无法清理旧恢复点：{error}"));
+            }
+        }
+    }
+
+    /// Permanently remove old manifest-backed text restore points after the
+    /// explicit confirmation in the Text restore points dialog. Legacy folders
+    /// without valid metadata are never touched.
+    fn prune_old_text_history(&mut self) {
+        let backup_parent = config::config_dir().join("backups");
+        let keep_restore_points = self.text_history.keep_restore_points;
+        match prune_text_backups(&backup_parent, keep_restore_points) {
+            Ok(outcome) => {
+                self.text_history.records = list_text_backup_records(&backup_parent);
+                self.text_history.selected = None;
+                self.text_history.acknowledged = false;
+                self.text_history.confirm_prune = false;
+                self.text_history.prune_acknowledged = false;
+                self.text_history.error = None;
+                self.text_history.message = Some(format!(
+                    "已清理 {} 个旧文本恢复点，保留了 {} 个文本恢复点。",
+                    outcome.removed_restore_points, outcome.kept_restore_points
+                ));
+            }
+            Err(error) => {
+                self.text_history.records = list_text_backup_records(&backup_parent);
+                self.text_history.selected = None;
+                self.text_history.acknowledged = false;
+                self.text_history.confirm_prune = false;
+                self.text_history.prune_acknowledged = false;
+                self.text_history.message = None;
+                self.text_history.error = Some(format!("无法清理旧文本恢复点：{error}"));
             }
         }
     }
@@ -2781,6 +2837,7 @@ impl FCompareApp {
             return;
         }
         let mut restore_requested = false;
+        let mut prune_requested = false;
         let mut close_requested = false;
         {
             if self.tool != Tool::Compare
@@ -2893,6 +2950,69 @@ impl FCompareApp {
                         .text_sm()
                         .selectable();
                 }
+                if !history.records.is_empty() {
+                    let prune_candidates = text_backup_prune_candidates(
+                        &history.records,
+                        history.keep_restore_points,
+                    );
+                    ui.text("保留数量").font_semibold().text_sm();
+                    ui.row().w_fill().gap(8.0).children(|ui| {
+                        if ui
+                            .select(&mut history.keep_restore_points, &TEXT_RETENTION_OPTIONS)
+                            .changed()
+                        {
+                            history.confirm_prune = false;
+                            history.prune_acknowledged = false;
+                            history.message = None;
+                            history.error = None;
+                        }
+                        if prune_candidates.is_empty() {
+                            ui.text("没有早于此保留数量的文本恢复点。")
+                                .muted()
+                                .text_sm();
+                        }
+                    });
+                    if !prune_candidates.is_empty() {
+                        if history.confirm_prune {
+                            ui.text(format!(
+                                "清理 {} 个旧文本恢复点吗？其安全副本文件夹和元数据将被永久删除，较新的恢复点会保留。",
+                                prune_candidates.len()
+                            ))
+                            .text_color(pal.amber)
+                            .text_sm();
+                            ui.checkbox(
+                                &mut history.prune_acknowledged,
+                                "我了解被清理的文本恢复点会被永久删除。",
+                            );
+                            ui.row().gap(8.0).children(|ui| {
+                                if ui
+                                    .button("删除旧恢复点")
+                                    .danger()
+                                    .disabled(!history.prune_acknowledged)
+                                    .clicked()
+                                {
+                                    prune_requested = true;
+                                }
+                                if ui.button("取消清理").ghost().clicked() {
+                                    history.confirm_prune = false;
+                                    history.prune_acknowledged = false;
+                                }
+                            });
+                        } else if ui
+                            .button(format!(
+                                "清理 {} 个旧文本恢复点…",
+                                prune_candidates.len()
+                            ))
+                            .outline()
+                            .clicked()
+                        {
+                            history.confirm_prune = true;
+                            history.prune_acknowledged = false;
+                            history.message = None;
+                            history.error = None;
+                        }
+                    }
+                }
                 let can_restore = history.selected.is_some() && history.acknowledged;
                 ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
                     if ui
@@ -2911,6 +3031,9 @@ impl FCompareApp {
         }
         if restore_requested {
             self.restore_selected_text_history();
+        }
+        if prune_requested {
+            self.prune_old_text_history();
         }
         if close_requested {
             ui.close_dialog("text-history");
