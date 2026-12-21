@@ -105,6 +105,23 @@ pub struct ImageComparison {
     /// orange for pixels that exist on only one side.
     pub diff: RawImage,
     pub stats: ImageDiffStats,
+    /// File-level facts for the left input, when loaded from disk.
+    pub left_metadata: Option<ImageFileMetadata>,
+    /// File-level facts for the right input, when loaded from disk.
+    pub right_metadata: Option<ImageFileMetadata>,
+}
+
+/// File-level details that are shown alongside (but do not change) the pixel comparison.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageFileMetadata {
+    /// Short display name for the container format, for example `PNG` or `JPEG`.
+    pub format: String,
+    /// Colour type of the decoded image, using the image crate's variant name.
+    pub decoded_color: String,
+    /// Number of bits per decoded pixel, including every channel.
+    pub bits_per_pixel: u16,
+    /// Size of the original file on disk, before decoding.
+    pub file_size: u64,
 }
 
 impl ImageComparison {
@@ -131,20 +148,40 @@ impl ImageComparison {
     }
 }
 
-/// Loads an image into RGBA8, returning an error for unsupported or corrupt files.
-pub fn load_raw_image(path: &Path) -> Result<RawImage> {
+fn image_format_label(format: image::ImageFormat) -> String {
+    match format {
+        image::ImageFormat::Png => "PNG".to_owned(),
+        image::ImageFormat::Jpeg => "JPEG".to_owned(),
+        image::ImageFormat::Gif => "GIF".to_owned(),
+        image::ImageFormat::WebP => "WebP".to_owned(),
+        image::ImageFormat::Bmp => "BMP".to_owned(),
+        other => format!("{other:?}"),
+    }
+}
+
+fn load_raw_image_with_metadata(path: &Path) -> Result<(RawImage, ImageFileMetadata)> {
     let reader = image::ImageReader::open(path)
         .with_path(path)?
         .with_guessed_format()
         .with_path(path)?;
-    if reader.format().is_none() {
-        return Err(crate::error::Error::Message(format!(
-            "unknown image format: {}",
-            path.display()
-        )));
-    }
+    let format = reader.format().ok_or_else(|| {
+        crate::error::Error::Message(format!("unknown image format: {}", path.display()))
+    })?;
     let image = reader.decode()?;
-    Ok(RawImage::from_rgba8(image.to_rgba8()))
+    let color = image.color();
+    let file_size = std::fs::metadata(path).with_path(path)?.len();
+    let metadata = ImageFileMetadata {
+        format: image_format_label(format),
+        decoded_color: format!("{color:?}"),
+        bits_per_pixel: u16::from(color.bytes_per_pixel()) * 8,
+        file_size,
+    };
+    Ok((RawImage::from_rgba8(image.to_rgba8()), metadata))
+}
+
+/// Loads an image into RGBA8, returning an error for unsupported or corrupt files.
+pub fn load_raw_image(path: &Path) -> Result<RawImage> {
+    Ok(load_raw_image_with_metadata(path)?.0)
 }
 
 fn channel_diff(a: u8, b: u8) -> u32 {
@@ -262,6 +299,8 @@ pub fn compare_raw_images(
         right: right.clone(),
         diff: RawImage::new(canvas_width, canvas_height, diff_rgba),
         stats,
+        left_metadata: None,
+        right_metadata: None,
     }
 }
 
@@ -271,9 +310,12 @@ pub fn compare_images(
     right: &Path,
     options: &ImageCompareOptions,
 ) -> Result<ImageComparison> {
-    let left_image = load_raw_image(left)?;
-    let right_image = load_raw_image(right)?;
-    Ok(compare_raw_images(&left_image, &right_image, options))
+    let (left_image, left_metadata) = load_raw_image_with_metadata(left)?;
+    let (right_image, right_metadata) = load_raw_image_with_metadata(right)?;
+    let mut comparison = compare_raw_images(&left_image, &right_image, options);
+    comparison.left_metadata = Some(left_metadata);
+    comparison.right_metadata = Some(right_metadata);
+    Ok(comparison)
 }
 
 #[cfg(test)]
@@ -368,5 +410,36 @@ mod tests {
         let result = compare_raw_images(&left, &right, &ImageCompareOptions::default());
         let index = 4;
         assert_eq!(&result.diff.rgba[index..index + 4], &[255, 150, 0, 255]);
+    }
+
+    #[test]
+    fn image_comparison_exposes_file_metadata_without_changing_pixel_verdict() {
+        let path = std::env::temp_dir().join(format!(
+            "fcompare-image-metadata-{}.png",
+            std::process::id()
+        ));
+        let mut pixels = RgbaImage::new(3, 2);
+        for pixel in pixels.pixels_mut() {
+            *pixel = image::Rgba([4, 80, 160, 255]);
+        }
+        pixels.save(&path).expect("write temporary PNG");
+        let expected_size = std::fs::metadata(&path).expect("metadata").len();
+        let comparison = compare_images(&path, &path, &ImageCompareOptions::default())
+            .expect("compare generated PNG");
+        let left = comparison
+            .left_metadata
+            .as_ref()
+            .expect("left metadata present");
+        let right = comparison
+            .right_metadata
+            .as_ref()
+            .expect("right metadata present");
+        assert_eq!(left, right);
+        assert_eq!(left.format, "PNG");
+        assert_eq!(left.decoded_color, "Rgba8");
+        assert_eq!(left.bits_per_pixel, 32);
+        assert_eq!(left.file_size, expected_size);
+        assert!(comparison.is_identical());
+        let _ = std::fs::remove_file(path);
     }
 }

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::archive::ArchiveComparison;
 use crate::error::{IoContext, Result};
 use crate::folder::{EntryKind, FolderComparison};
-use crate::image_compare::ImageComparison;
+use crate::image_compare::{ImageComparison, ImageFileMetadata};
 use crate::mp3::Mp3Comparison;
 use crate::table::TableComparison;
 use crate::text::{RowKind, TextComparison};
@@ -525,6 +525,18 @@ pub fn report_from_image(
         "Diff canvas",
         format!("{} × {}", stats.canvas_width, stats.canvas_height),
     );
+    let image_file = |metadata: &ImageFileMetadata| {
+        format!(
+            "{} · {} · {} bits/pixel · {} bytes",
+            metadata.format, metadata.decoded_color, metadata.bits_per_pixel, metadata.file_size
+        )
+    };
+    if let Some(left) = &comparison.left_metadata {
+        report.push_stat("Left file metadata", image_file(left));
+    }
+    if let Some(right) = &comparison.right_metadata {
+        report.push_stat("Right file metadata", image_file(right));
+    }
     report.push_stat(
         "Different pixels",
         format!("{} / {}", stats.differing_pixels, stats.total_pixels),
@@ -545,7 +557,8 @@ pub fn report_from_image(
         },
     );
     report.push_note(
-        "The comparison is pixel-based; encoding or metadata changes alone are not detected.",
+        "The verdict is pixel-based. File format, decoded colour type and file size are shown \
+         for information only and do not affect the verdict.",
     );
     report
 }

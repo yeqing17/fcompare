@@ -704,6 +704,31 @@ pub fn image_view(
                     None,
                 );
             });
+            if let (Some(left), Some(right)) = (&comp.left_metadata, &comp.right_metadata) {
+                ui.text(format!(
+                    "左侧文件：{} · {} · {} 位/像素 · {}",
+                    left.format,
+                    left.decoded_color,
+                    left.bits_per_pixel,
+                    theme::human_bytes(left.file_size)
+                ))
+                .muted()
+                .text_sm();
+                ui.text(format!(
+                    "右侧文件：{} · {} · {} 位/像素 · {}",
+                    right.format,
+                    right.decoded_color,
+                    right.bits_per_pixel,
+                    theme::human_bytes(right.file_size)
+                ))
+                .muted()
+                .text_sm();
+                if left != right {
+                    ui.text("文件格式、解码色彩或文件大小不同（仅供参考，不改变像素判定）。")
+                        .text_sm()
+                        .text_color(pal.amber);
+                }
+            }
             ui.row().w_fill().gap(6.0).items_center().children(|ui| {
                 ui.text("图像缩放").font_semibold();
                 if zoom > 0.5 && ui.button("-").small().outline().clicked() {

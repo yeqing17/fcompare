@@ -49,7 +49,7 @@ pub use folder::{
     compare_folders, compare_folders_default,
 };
 pub use hex::{HexComparison, compare_bytes, compare_hex_files};
-pub use image_compare::{ImageCompareOptions, ImageComparison, compare_images};
+pub use image_compare::{ImageCompareOptions, ImageComparison, ImageFileMetadata, compare_images};
 pub use json_table::{JsonTable, compare_json_files, is_json_table_path, read_json_table};
 pub use merge::{
     ConflictChoice, MergeConflict, MergeResult, merge_three_way, parse_conflicts, resolve_conflicts,
