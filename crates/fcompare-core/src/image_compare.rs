@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use image::RgbaImage;
+use image::{DynamicImage, ImageDecoder as _, RgbaImage};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{IoContext, Result};
@@ -122,6 +122,26 @@ pub struct ImageFileMetadata {
     pub bits_per_pixel: u16,
     /// Size of the original file on disk, before decoding.
     pub file_size: u64,
+    /// EXIF orientation code (1 = normal, 6 = rotate 90° clockwise, ...).
+    /// Decoded pixels have already been oriented according to this value.
+    pub exif_orientation: u8,
+}
+
+impl ImageFileMetadata {
+    /// Human-readable description of the EXIF orientation applied during decoding.
+    pub fn exif_orientation_label(&self) -> &'static str {
+        match self.exif_orientation {
+            1 => "原始方向",
+            2 => "水平翻转",
+            3 => "旋转 180°",
+            4 => "垂直翻转",
+            5 => "顺时针 90° 并水平翻转",
+            6 => "顺时针 90°",
+            7 => "顺时针 270° 并水平翻转",
+            8 => "顺时针 270°",
+            _ => "未知方向",
+        }
+    }
 }
 
 impl ImageComparison {
@@ -167,7 +187,11 @@ fn load_raw_image_with_metadata(path: &Path) -> Result<(RawImage, ImageFileMetad
     let format = reader.format().ok_or_else(|| {
         crate::error::Error::Message(format!("unknown image format: {}", path.display()))
     })?;
-    let image = reader.decode()?;
+    let mut decoder = reader.into_decoder()?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut image = DynamicImage::from_decoder(decoder)?;
     let color = image.color();
     let file_size = std::fs::metadata(path).with_path(path)?.len();
     let metadata = ImageFileMetadata {
@@ -175,7 +199,9 @@ fn load_raw_image_with_metadata(path: &Path) -> Result<(RawImage, ImageFileMetad
         decoded_color: format!("{color:?}"),
         bits_per_pixel: u16::from(color.bytes_per_pixel()) * 8,
         file_size,
+        exif_orientation: orientation.to_exif(),
     };
+    image.apply_orientation(orientation);
     Ok((RawImage::from_rgba8(image.to_rgba8()), metadata))
 }
 
@@ -439,6 +465,31 @@ mod tests {
         assert_eq!(left.decoded_color, "Rgba8");
         assert_eq!(left.bits_per_pixel, 32);
         assert_eq!(left.file_size, expected_size);
+        assert_eq!(left.exif_orientation, 1);
+        assert!(comparison.is_identical());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn image_decoding_applies_exif_orientation_before_compare() {
+        let bytes = include_bytes!("../tests/fixtures/exif-orientation-6.jpg");
+        let path = std::env::temp_dir().join(format!(
+            "fcompare-image-orientation-{}.jpg",
+            std::process::id()
+        ));
+        std::fs::write(&path, bytes).expect("write orientation JPEG");
+        let comparison = compare_images(&path, &path, &ImageCompareOptions::default())
+            .expect("compare oriented JPEG");
+        let metadata = comparison
+            .left_metadata
+            .as_ref()
+            .expect("metadata for oriented JPEG");
+        assert_eq!(metadata.format, "JPEG");
+        assert_eq!(metadata.exif_orientation, 6);
+        assert_eq!(metadata.exif_orientation_label(), "顺时针 90°");
+        // The stored JPEG is 2x1; EXIF orientation 6 turns it into a 1x2 preview.
+        assert_eq!((comparison.left.width, comparison.left.height), (1, 2));
+        assert_eq!(comparison.left, comparison.right);
         assert!(comparison.is_identical());
         let _ = std::fs::remove_file(path);
     }

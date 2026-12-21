@@ -526,10 +526,18 @@ pub fn report_from_image(
         format!("{} × {}", stats.canvas_width, stats.canvas_height),
     );
     let image_file = |metadata: &ImageFileMetadata| {
-        format!(
+        let mut text = format!(
             "{} · {} · {} bits/pixel · {} bytes",
             metadata.format, metadata.decoded_color, metadata.bits_per_pixel, metadata.file_size
-        )
+        );
+        if metadata.exif_orientation != 1 {
+            text.push_str(&format!(
+                " · EXIF orientation {} ({})",
+                metadata.exif_orientation,
+                metadata.exif_orientation_label()
+            ));
+        }
+        text
     };
     if let Some(left) = &comparison.left_metadata {
         report.push_stat("Left file metadata", image_file(left));
@@ -557,8 +565,9 @@ pub fn report_from_image(
         },
     );
     report.push_note(
-        "The verdict is pixel-based. File format, decoded colour type and file size are shown \
-         for information only and do not affect the verdict.",
+        "The verdict is pixel-based after EXIF orientation is applied during decoding. File \
+         format, decoded colour type, orientation and file size are shown for information only \
+         and do not affect the verdict.",
     );
     report
 }

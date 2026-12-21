@@ -121,8 +121,8 @@ fcompare 已有 **8 个比较引擎（其中 ZIP 归档为只读比较并支持�
 | 左右预览 + 差异叠加图 | ✅ | 差异叠加按容差输出高亮图；解码为 `Bitmap` 缓存，仅变化时重绘 |
 | 图片预览缩放 | ✅ | 结果页 **Image zoom** 工具条：− / 百分比 / + / Fit；50%–200%，1.25 倍步长并夹取，Fit 回到 100%，F5 重新比较恢复 100%，不改变统计与差异叠加计算。实测 100%→125%→156%→200%，Fit→100%，− 可到 50% 后隐藏 |
 | 放大后的滚动与平移 | ✅ | 放大超过 Fit 视口后进入固定大小双向滚动区（左右/差异叠加三预览各自带双向滚动条）；**Pan ← → ↑ ↓** 按钮与滚轮已验证可移动视口，指针拖动使用同一滚动偏移逻辑（CUA 后台消息无法保持按住，未获端到端自动化验证）；Fit / F5 重置到 100% 并清除滚动，三个预览同步；仍未做滚轮缩放或逐像素坐标联动。图片结果仍不支持行过滤 |
-| 基础文件元数据（格式、解码色彩、位深、文件大小） | ✅ | 结果页统计卡片下方显示两侧文件信息，例如 `左侧文件：PNG · Rgba8 · 32 位/像素 · 97 B`；格式/色彩/大小不同时提示仅供参考、不改变像素判定。CLI 的 text/Markdown/HTML/JSON 报告增加 `Left file metadata` / `Right file metadata`；截图 [image-metadata.png](screenshots/image-metadata.png) |
-| EXIF、图片格式转换、裁剪/定位偏差 | — | 未做 |
+| 基础文件元数据与 EXIF 方向 | ✅ | 解码时读取 `ImageDecoder::orientation`，在像素比较前调用 `DynamicImage::apply_orientation` 自动校正；结果页显示格式、解码色彩、位深、EXIF 方向与文件大小，方向非 1 时同时列出两侧（例如 `EXIF 方向 6（顺时针 90°，已自动应用）`）；CLI 的 text/Markdown/HTML/JSON 报告增加 `Left file metadata` / `Right file metadata` 与 EXIF 方向。截图 [image-metadata.png](screenshots/image-metadata.png)、[image-exif-orientation.png](screenshots/image-exif-orientation.png) |
+| 图片格式转换、裁剪/定位偏差 | — | 未做 |
 | 大图按需缩放/分块 | ◐ | 直接解码整图并显示；超大图内存与首次渲染开销未优化 |
 
 ### 5. 十六进制比较（`fcompare-core::hex`）
@@ -249,13 +249,13 @@ fcompare 已有 **8 个比较引擎（其中 ZIP 归档为只读比较并支持�
 3. **规则系统与格式**：本地命名会话库已完成（可命名保存/覆盖并载回一整套比较模式、路径与选项）；下一步是规则模板、按文件类型配置语法高亮/忽略规则与重要性分级。
 4. **归档进阶 / 云 / 版本控制 / 注册表 / 剪贴板**：0.1.0 已完成只读 ZIP 归档比较（中央目录、路径、CRC32/大小、隐式目录、桌面/CLI/报告）以及单条目内容只读预览（文本 / Hex dump、64 KiB 上限、CRC 校验）、单条目导出（桌面 Extract + CLI `extract`，CRC 后写出，可强制覆盖但拒绝源归档）与整包安全导出（桌面 **Extract all left…/right…** + CLI `extract-all`，仅新/空目录、先校验条目路径并防 Zip Slip、逐条 CRC32 校验，可处理嵌套目录；失败条目不留半写文件，已写条目不回滚）；下一步是归档写入/同步、7z/RAR 等其他格式，以及云、版本控制、注册表、剪贴板等其他比较来源。
 5. **表格高级能力**：列映射、列掩码、数字/日期类型容差；XLSX 只读读取与单工作簿工作表选择（默认首张，可按名称或 1-based 位置选择）、JSON/JSONL 只读表格映射（列名排序并集、缺失/null 空单元格、嵌套值紧凑 JSON；`target\json-table-smoke` 桌面/CLI 实测）、数值单元格绝对容差并可按比较列选择启用范围（桌面/CLI 实测）已接入；已支持每列独立绝对阈值覆盖与相对容差；仍未做跨工作簿多表同时对照、日期/样式/公式求值、`.xls`、SQL 数据源、JSON 语法树/数组结构差异与输出写回。
-6. **图片/MP3 高级能力**：图片缩放定位、元数据、EXIF、直方图；ID3v2 非文本帧 / APIC 封面图（已解析首个 APIC/PIC 的元数据摘要并参与差异/报告，桌面端现已把原始封面字节解码为左右预览，并可通过“导出封面…”或 CLI `extract-cover` 导出原始图像字节；仍只显示/导出首个封面，其余非文本帧尚未解析）。
+6. **图片/MP3 高级能力**：图片缩放定位、基础元数据与 EXIF 方向自动校正已完成；直方图未做；ID3v2 非文本帧 / APIC 封面图（已解析首个 APIC/PIC 的元数据摘要并参与差异/报告，桌面端现已把原始封面字节解码为左右预览，并可通过“导出封面…”或 CLI `extract-cover` 导出原始图像字节；仍只显示/导出首个封面，其余非文本帧尚未解析）。
 7. **平台打包**：当前 Windows 验证；跨平台二进制、安装包、图标版本信息与代码签名尚未处理。
 8. **自动化 UI 测试**：使用 `cpui-test` 对所有视图增加布局/交互回归；补充高 DPI、大文件性能基准与无障碍完整度测试。
 
 ## 四、结论
 
-fcompare 0.1.0 已经是一个架构清晰、可运行的 **Beyond Compare 风格轻量替代品 MVP**：核心引擎独立可测，桌面与 CLI 共用同一个 core，品牌与 fhdc/fadb 系列一致，UI 已用真实 Windows 窗口逐模式验证（含只读 ZIP 归档、归档条目详情、内容预览、单条目导出与整包安全导出，以及 MP3 ID3 标签字段级对照、内嵌封面预览与导出），并具备可确认、可快照撤销并可从 **Restore points** 选择性恢复历史快照的单向与双向智能文件夹同步、逐冲突三路合并解决及合并结果手工编辑（桌面 + CLI）、带写前自动快照、Undo 与 Redo 的文本逐 hunk 写回、全文编辑、差异行单行编辑及跨重启文本恢复点、本地命名会话库，以及桌面/CLI 统一 diff 生成、导出与严格应用，图片预览 50%–200% 缩放、Fit 与平移及基础文件元数据显示；结果页的路径、报告、差异行、合并结果与表格记录行可复制到系统剪贴板；文本比较另支持自定义整行通配/正则忽略模式；文件夹/同步支持 glob 包含过滤（桌面 Include globs / CLI `--include`）；表格模式可只读读取 `.xlsx` 并按名称或 1-based 位置选择工作表、把 `.json` / `.jsonl` / `.ndjson` 只读映射为表格对照，并支持比较列的数值绝对/相对容差、按比较列选择容差范围及每列独立阈值覆盖；主界面菜单/顶栏中文化并提供 Beyond Compare 风格的全部/差别/相同/上下文/次要视图筛选；CLI 新增 `fcompare sync`（默认 dry-run，`--apply` 写入并创建安全快照，退出码 0/1/2）及 `fcompare backups` / `fcompare restore` 与 `fcompare text-backups` / `fcompare text-restore` / `fcompare text-prune`（命令行查看、恢复托管快照/文本恢复点与保留清理，默认 dry-run），测试共 **217 项通过**（core 180 + CLI 27 + desktop 10）。但“拥有 Beyond Compare 所有功能”仍是长期目标，而非当前事实；本文件最后更新于 2026-12-21。
+fcompare 0.1.0 已经是一个架构清晰、可运行的 **Beyond Compare 风格轻量替代品 MVP**：核心引擎独立可测，桌面与 CLI 共用同一个 core，品牌与 fhdc/fadb 系列一致，UI 已用真实 Windows 窗口逐模式验证（含只读 ZIP 归档、归档条目详情、内容预览、单条目导出与整包安全导出，以及 MP3 ID3 标签字段级对照、内嵌封面预览与导出），并具备可确认、可快照撤销并可从 **Restore points** 选择性恢复历史快照的单向与双向智能文件夹同步、逐冲突三路合并解决及合并结果手工编辑（桌面 + CLI）、带写前自动快照、Undo 与 Redo 的文本逐 hunk 写回、全文编辑、差异行单行编辑及跨重启文本恢复点、本地命名会话库，以及桌面/CLI 统一 diff 生成、导出与严格应用，图片预览 50%–200% 缩放、Fit 与平移、EXIF 方向自动校正及基础文件元数据显示；结果页的路径、报告、差异行、合并结果与表格记录行可复制到系统剪贴板；文本比较另支持自定义整行通配/正则忽略模式；文件夹/同步支持 glob 包含过滤（桌面 Include globs / CLI `--include`）；表格模式可只读读取 `.xlsx` 并按名称或 1-based 位置选择工作表、把 `.json` / `.jsonl` / `.ndjson` 只读映射为表格对照，并支持比较列的数值绝对/相对容差、按比较列选择容差范围及每列独立阈值覆盖；主界面菜单/顶栏中文化并提供 Beyond Compare 风格的全部/差别/相同/上下文/次要视图筛选；CLI 新增 `fcompare sync`（默认 dry-run，`--apply` 写入并创建安全快照，退出码 0/1/2）及 `fcompare backups` / `fcompare restore` 与 `fcompare text-backups` / `fcompare text-restore` / `fcompare text-prune`（命令行查看、恢复托管快照/文本恢复点与保留清理，默认 dry-run），测试共 **218 项通过**（core 181 + CLI 27 + desktop 10）。但“拥有 Beyond Compare 所有功能”仍是长期目标，而非当前事实；本文件最后更新于 2026-12-21。
 
 **2026-12-19 补记 — 自定义忽略行通配已实测**：`target\ignore-pattern-smoke` 夹具在桌面文本输入卡填 `Timestamp:*, *generated*` 得到 `IDENTICAL · 4 lines left · 4 right · 2 equal · 2 left / 2 right lines ignored by patterns`（[ignore-line-patterns.png](screenshots/ignore-line-patterns.png)）；只保留 `*generated*` 时为 `1 changed / 2 equal / 1 left / 1 right ignored`，选中差异行点 **Apply to right →** 被拒绝并显示 `Hunk transfer is unavailable while Ignore line patterns omits lines. Clear those patterns and compare again.`，无文件写入。CLI `--ignore-line-pattern` 重复两次得到 exit 0 / IDENTICAL / 2 equal / 左右各 2 行 ignored；不带规则为 exit 1 / 3 equal / 1 changed。新增 2 项 core 测试，`cargo test --workspace` **143 项通过**（core 134 + CLI 6 + desktop 3），fmt/clippy 通过。仍未实现真正的按类型规则系统、字内就地编辑等后续路线。
 
