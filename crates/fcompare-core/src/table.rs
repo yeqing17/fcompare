@@ -33,6 +33,11 @@ pub struct TableCompareOptions {
     /// The left header order is authoritative; unmatched right columns are appended.
     #[serde(default)]
     pub align_columns_by_name: bool,
+    /// Optional explicit column-name pairs `LEFT=RIGHT`, comma separated.
+    /// Non-empty aliases imply header-name alignment and take precedence over
+    /// identical-name matching. Names ignore letter case and surrounding space.
+    #[serde(default)]
+    pub column_aliases: String,
     /// Skip rows where every cell is empty.
     pub ignore_empty_rows: bool,
     /// Absolute tolerance when both compared cells are finite numbers.
@@ -80,6 +85,7 @@ impl Default for TableCompareOptions {
             key_columns: Vec::new(),
             compare_columns: Vec::new(),
             align_columns_by_name: false,
+            column_aliases: String::new(),
             ignore_empty_rows: true,
             numeric_tolerance: 0.0,
             relative_numeric_tolerance: 0.0,
@@ -120,6 +126,11 @@ impl TableCompareOptions {
 
     pub fn with_align_columns_by_name(mut self, value: bool) -> Self {
         self.align_columns_by_name = value;
+        self
+    }
+
+    pub fn with_column_aliases(mut self, aliases: impl Into<String>) -> Self {
+        self.column_aliases = aliases.into();
         self
     }
 
@@ -837,13 +848,16 @@ pub fn compare_delimited(
     };
     let left_records = read_records(left_text, delimiter)?;
     let mut right_records = read_records(right_text, delimiter)?;
-    if options.align_columns_by_name {
+    let column_aliases = parse_column_aliases(&options.column_aliases)?;
+    let mut aliased_columns = Vec::new();
+    if options.align_columns_by_name || !column_aliases.is_empty() {
         if !options.has_header {
             return Err(Error::message(
                 "align columns by name requires a header row",
             ));
         }
-        align_right_records_by_header(&left_records, &mut right_records);
+        aliased_columns =
+            align_right_records_by_header(&left_records, &mut right_records, &column_aliases)?;
     }
     let left_header = padded_header(
         &left_records,
@@ -896,6 +910,11 @@ pub fn compare_delimited(
     let mut changed_headers = Vec::new();
     if options.has_header {
         for &column in &compare_columns {
+            // An explicit alias is the user's declaration that these two
+            // differently named columns correspond.
+            if aliased_columns.contains(&column) {
+                continue;
+            }
             let left = normalize_cell(
                 left_header.get(column).map(String::as_str).unwrap_or(""),
                 options,
@@ -1150,29 +1169,98 @@ pub fn compare_delimited(
     })
 }
 
-/// Reorder the right-hand columns into the left header order. Header matching
-/// ignores surrounding whitespace and letter case. Repeated names are paired
-/// in occurrence order; unmatched right columns are appended in source order.
-fn align_right_records_by_header(left_records: &[Vec<String>], right_records: &mut [Vec<String>]) {
+/// Parse comma-separated `LEFT=RIGHT` column aliases into normalized name keys.
+fn parse_column_aliases(spec: &str) -> Result<Vec<(String, String)>> {
+    let mut aliases: Vec<(String, String)> = Vec::new();
+    for raw in spec
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+    {
+        let Some((left, right)) = raw.split_once('=') else {
+            return Err(Error::message(format!(
+                "column alias \"{raw}\" must have the form LEFT=RIGHT"
+            )));
+        };
+        let left_key = column_name_key(left);
+        let right_key = column_name_key(right);
+        if left_key.is_empty() || right_key.is_empty() {
+            return Err(Error::message(format!(
+                "column alias \"{raw}\" must name both a left and a right header"
+            )));
+        }
+        if aliases.iter().any(|(existing_left, existing_right)| {
+            existing_left == &left_key || existing_right == &right_key
+        }) {
+            return Err(Error::message(format!(
+                "column alias \"{raw}\" reuses a left or right header already named in column aliases"
+            )));
+        }
+        aliases.push((left_key, right_key));
+    }
+    Ok(aliases)
+}
+
+/// Reorder the right-hand columns into the left header order. Explicit aliases
+/// take precedence over identical-name matching. Both kinds of name matching
+/// ignore surrounding whitespace and letter case. Repeated unaliased names are
+/// paired in occurrence order; unmatched right columns are appended in source
+/// order. Returns the left column indexes that were accepted through an alias.
+fn align_right_records_by_header(
+    left_records: &[Vec<String>],
+    right_records: &mut [Vec<String>],
+    aliases: &[(String, String)],
+) -> Result<Vec<usize>> {
     let left_header = left_records.first().map(Vec::as_slice).unwrap_or(&[]);
     let right_header = right_records.first().cloned().unwrap_or_default();
     let right_width = right_records.iter().map(Vec::len).max().unwrap_or(0);
+    for (left_key, right_key) in aliases {
+        let left_count = left_header
+            .iter()
+            .filter(|name| column_name_key(name) == *left_key)
+            .count();
+        let right_count = right_header
+            .iter()
+            .filter(|name| column_name_key(name) == *right_key)
+            .count();
+        if left_count != 1 || right_count != 1 {
+            let side = if left_count == 0 {
+                format!("left header \"{left_key}\" was not found")
+            } else if right_count == 0 {
+                format!("right header \"{right_key}\" was not found")
+            } else if left_count > 1 {
+                format!("left header \"{left_key}\" is ambiguous")
+            } else {
+                format!("right header \"{right_key}\" is ambiguous")
+            };
+            return Err(Error::message(format!(
+                "column alias \"{left_key}={right_key}\": {side}"
+            )));
+        }
+    }
     let mut used = vec![false; right_width];
     let mut order: Vec<Option<usize>> = Vec::with_capacity(right_width);
-    for name in left_header {
+    let mut aliased_columns = Vec::new();
+    for (left_column, name) in left_header.iter().enumerate() {
         let key = column_name_key(name);
         if key.is_empty() {
             order.push(None);
             continue;
         }
+        let alias = aliases.iter().find(|(left_key, _)| left_key == &key);
+        let target_key = alias.map_or(key.as_str(), |(_, right_key)| right_key.as_str());
         let found = (0..right_width).find(|&column| {
             !used[column]
-                && column_name_key(right_header.get(column).map_or("", String::as_str)) == key
+                && column_name_key(right_header.get(column).map_or("", String::as_str))
+                    == target_key
         });
         match found {
             Some(column) => {
                 used[column] = true;
                 order.push(Some(column));
+                if alias.is_some() {
+                    aliased_columns.push(left_column);
+                }
             }
             None => order.push(None),
         }
@@ -1192,6 +1280,7 @@ fn align_right_records_by_header(left_records: &[Vec<String>], right_records: &m
         }
         *record = aligned;
     }
+    Ok(aliased_columns)
 }
 
 fn column_name_key(name: &str) -> String {
@@ -2083,5 +2172,102 @@ mod tests {
         assert_eq!(case_diff.rows[0].kind, RowKind::Equal);
         assert_eq!(case_diff.changed_headers, vec![0, 2]);
         assert!(!case_diff.is_identical());
+    }
+
+    #[test]
+    fn column_aliases_pair_renamed_headers_and_fall_back_to_same_names() {
+        let left = "id,name,qty\n1,Ada,3\n2,Linus,4\n";
+        let right = "quantity, UID ,name\n4,2,Linus\n3,1,Ada\n";
+        let result = compare_delimited(
+            left,
+            right,
+            &options()
+                .with_column_aliases("id=UID, qty= quantity")
+                .with_key_columns([0]),
+        )
+        .unwrap();
+        assert!(result.is_identical(), "{:?}", result.rows);
+        assert_eq!(result.columns, vec!["id", "name", "qty"]);
+        assert!(result.changed_headers.is_empty());
+        assert_eq!(result.rows[0].right, vec!["1", "Ada", "3"]);
+        assert_eq!(result.rows[1].right, vec!["2", "Linus", "4"]);
+        assert_eq!(result.stats.equal, 2);
+    }
+
+    #[test]
+    fn column_aliases_take_precedence_over_identical_header_names() {
+        let left = "id,qty\n1,3\n2,4\n";
+        let right = "id,qty\n3,1\n4,2\n";
+        let by_name =
+            compare_delimited(left, right, &options().with_align_columns_by_name(true)).unwrap();
+        assert_eq!(by_name.stats.changed, 2);
+        assert!(!by_name.is_identical());
+
+        // Aliases imply alignment even when the boolean flag is off, and they
+        // override the otherwise identical id/qty header names.
+        let swapped = compare_delimited(
+            left,
+            right,
+            &options().with_column_aliases("id=qty, qty=id"),
+        )
+        .unwrap();
+        assert!(swapped.is_identical(), "{:?}", swapped.rows);
+        assert_eq!(swapped.rows[0].right, vec!["1", "3"]);
+        assert!(swapped.changed_headers.is_empty());
+    }
+
+    #[test]
+    fn column_aliases_reject_bad_syntax_duplicates_and_missing_headers() {
+        let syntax = parse_column_aliases("id").unwrap_err().to_string();
+        assert!(syntax.contains("LEFT=RIGHT"), "{syntax}");
+        let empty = parse_column_aliases("id=").unwrap_err().to_string();
+        assert!(empty.contains("both a left and a right header"), "{empty}");
+        let duplicate = parse_column_aliases("id=UID, ID=Other")
+            .unwrap_err()
+            .to_string();
+        assert!(duplicate.contains("reuses"), "{duplicate}");
+        let shared_target = parse_column_aliases("id=UID, qty=UID")
+            .unwrap_err()
+            .to_string();
+        assert!(shared_target.contains("reuses"), "{shared_target}");
+
+        let missing_left = compare_delimited(
+            "id,qty\n1,2\n",
+            "UID,qty\n1,2\n",
+            &options().with_column_aliases("ghost=UID"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            missing_left.contains("left header \"ghost\" was not found"),
+            "{missing_left}"
+        );
+        let missing_right = compare_delimited(
+            "id,qty\n1,2\n",
+            "id,quantity\n1,2\n",
+            &options().with_column_aliases("qty=amount"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            missing_right.contains("right header \"amount\" was not found"),
+            "{missing_right}"
+        );
+        let ambiguous = compare_delimited(
+            "name,id\nAda,1\n",
+            "name,name,id\nAda,Admin,1\n",
+            &options().with_column_aliases("name=id, id=name"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(ambiguous.contains("is ambiguous"), "{ambiguous}");
+        let no_header = compare_delimited(
+            "1,Ada\n",
+            "1,Ada\n",
+            &options().with_header(false).with_column_aliases("id=UID"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(no_header.contains("requires a header row"), "{no_header}");
     }
 }

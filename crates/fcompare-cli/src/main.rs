@@ -286,6 +286,9 @@ struct Cli {
     /// Table: align columns by header name (case-insensitive, trimmed) in left-to-right order; requires headers
     #[arg(long)]
     align_columns_by_name: bool,
+    /// Table: explicit LEFT=RIGHT column-name pairs, comma separated (e.g. "id=UID, qty=quantity"); implies name alignment
+    #[arg(long, value_name = "LEFT=RIGHT,...")]
+    column_aliases: Option<String>,
     /// Table: ignore differences between numeric cells within this absolute tolerance (0 = exact)
     #[arg(long, default_value_t = 0.0, value_name = "VALUE")]
     numeric_tolerance: f64,
@@ -692,6 +695,7 @@ fn run(cli: &Cli) -> Result<Outcome> {
                     None => Vec::new(),
                 },
                 align_columns_by_name: cli.align_columns_by_name,
+                column_aliases: cli.column_aliases.clone().unwrap_or_default(),
                 ignore_empty_rows: !cli.keep_empty_rows,
                 numeric_tolerance: cli.numeric_tolerance,
                 relative_numeric_tolerance: cli.relative_numeric_tolerance,
@@ -1974,6 +1978,21 @@ mod tests {
         ])
         .expect("align-columns-by-name should parse");
         assert!(cli.align_columns_by_name);
+    }
+
+    #[test]
+    fn column_aliases_table_flag_parses() {
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "table",
+            "--column-aliases",
+            "id=UID, qty=quantity",
+            "left.csv",
+            "right.csv",
+        ])
+        .expect("column-aliases should parse");
+        assert_eq!(cli.column_aliases.as_deref(), Some("id=UID, qty=quantity"));
     }
 
     #[test]

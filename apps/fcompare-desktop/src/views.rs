@@ -653,6 +653,19 @@ pub fn input_card(ui: &mut Ui<'_>, app: &mut FCompareApp, pal: &Palette) {
                             .text_sm()
                             .muted();
                     }
+                    ui.column().w_fill().gap(4.0).children(|ui| {
+                        ui.text("手动列名映射（左表头=右表头，逗号分隔）")
+                            .text_sm()
+                            .muted();
+                        changed |= ui
+                            .text_input(&mut app.session.table.column_aliases)
+                            .placeholder("例如 qty=quantity, id=UID")
+                            .w_fill()
+                            .changed();
+                        ui.text("显式映射不区分大小写并忽略首尾空白，优先于同名匹配；填写映射会自动按表头名称对齐列并接受显式别名表头。")
+                            .text_sm()
+                            .muted();
+                    });
                     ui.row().w_fill().gap(10.0).items_end().children(|ui| {
                         ui.column().gap(4.0).children(|ui| {
                             ui.text("分隔符").text_sm().muted();
