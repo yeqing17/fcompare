@@ -79,6 +79,15 @@ pub struct ImageCache {
     pub reset_pan: bool,
 }
 
+/// Bitmaps decoded from the first embedded ID3 cover on each side. They are
+/// rebuilt lazily against the comparison generation, just like image previews.
+#[derive(Default)]
+pub struct Mp3CoverCache {
+    pub generation: u64,
+    pub left: Option<Bitmap>,
+    pub right: Option<Bitmap>,
+}
+
 pub struct ReportState {
     pub report: Option<Report>,
     pub format: ReportFormat,
@@ -509,6 +518,7 @@ pub struct FCompareApp {
     pub merge: MergeState,
     pub report: ReportState,
     pub image: ImageCache,
+    pub mp3_cover: Mp3CoverCache,
     pub sync: SyncState,
     pub sync_history: SyncHistoryState,
     pub text_edit: TextEditState,
@@ -572,6 +582,7 @@ impl FCompareApp {
             merge: MergeState::default(),
             report: ReportState::default(),
             image: ImageCache::default(),
+            mp3_cover: Mp3CoverCache::default(),
             sync: SyncState::default(),
             sync_history: SyncHistoryState::default(),
             text_edit: TextEditState::default(),

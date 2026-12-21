@@ -29,6 +29,10 @@ pub struct Id3Tags {
     pub composer: Option<String>,
     /// Summary of the first embedded APIC (v2.3/v2.4) or PIC (v2.2) picture.
     pub picture: Option<String>,
+    /// Raw image bytes of that first picture, available for local previews.
+    /// Deliberately omitted from reports and serialized JSON.
+    #[serde(skip)]
+    pub picture_bytes: Option<Vec<u8>>,
 }
 
 impl Id3Tags {
@@ -464,8 +468,9 @@ fn id3_description_length(bytes: &[u8], encoding: u8) -> Option<usize> {
 }
 
 /// Parses the payload of an ID3v2.2 PIC or ID3v2.3/2.4 APIC frame into a
-/// compact comparison label. Only the first picture of a tag is retained.
-fn decode_id3_picture(payload: &[u8], major: u8) -> Option<String> {
+/// compact comparison label and its raw image bytes. Only the first picture
+/// of a tag is retained.
+fn decode_id3_picture(payload: &[u8], major: u8) -> Option<(String, Vec<u8>)> {
     let (&encoding, rest) = payload.split_first()?;
     if encoding > 3 {
         return None;
@@ -528,7 +533,7 @@ fn decode_id3_picture(payload: &[u8], major: u8) -> Option<String> {
     if let Some(description) = description {
         parts.push(format!("description: {description}"));
     }
-    Some(parts.join(" · "))
+    Some((parts.join(" · "), data.to_vec()))
 }
 
 fn parse_id3v2_frames(major: u8, flags: u8, body: &[u8], tags: &mut Id3Tags) {
@@ -622,8 +627,10 @@ fn parse_id3v2_frames(major: u8, flags: u8, body: &[u8], tags: &mut Id3Tags) {
         }
         if tags.picture.is_none()
             && ((major == 2 && frame_id == "PIC") || (major >= 3 && frame_id == "APIC"))
+            && let Some((summary, data)) = decode_id3_picture(payload, major)
         {
-            tags.picture = decode_id3_picture(payload, major);
+            tags.picture = Some(summary);
+            tags.picture_bytes = Some(data);
         }
         position = data_end;
     }
@@ -1171,6 +1178,14 @@ mod tests {
         assert!(summary.contains("Front cover"), "{summary}");
         assert!(summary.contains("image/png"), "{summary}");
         assert!(summary.contains("3×2"), "{summary}");
+        assert_eq!(info.id3.picture_bytes.as_deref(), Some(png.as_slice()));
+        assert!(
+            serde_json::to_value(&info.id3)
+                .unwrap()
+                .get("picture_bytes")
+                .is_none(),
+            "raw cover bytes must stay out of serialized reports"
+        );
         assert!(
             summary.contains(&format!("{} bytes", png.len())),
             "{summary}"
@@ -1224,6 +1239,10 @@ mod tests {
         assert!(summary.contains("image/jpeg"), "{summary}");
         assert!(summary.contains("unknown size"), "{summary}");
         assert!(summary.contains("description: OLD"), "{summary}");
+        assert_eq!(
+            info.id3.picture_bytes.as_deref(),
+            Some(&b"not-a-real-jpeg"[..])
+        );
     }
 
     #[test]

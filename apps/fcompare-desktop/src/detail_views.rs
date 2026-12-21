@@ -460,6 +460,64 @@ fn ensure_image_cache(app: &mut FCompareApp, comp: &ImageComparison) {
     app.image = cache;
 }
 
+fn cover_bitmap(bytes: Option<&[u8]>) -> Option<Bitmap> {
+    let rgba = image::load_from_memory(bytes?).ok()?.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Bitmap::from_rgba(width, height, rgba.into_raw())
+}
+
+fn ensure_mp3_cover_cache(app: &mut FCompareApp, comp: &Mp3Comparison) {
+    if app.mp3_cover.generation == app.generation {
+        return;
+    }
+    app.mp3_cover.generation = app.generation;
+    app.mp3_cover.left = cover_bitmap(comp.left.id3.picture_bytes.as_deref());
+    app.mp3_cover.right = cover_bitmap(comp.right.id3.picture_bytes.as_deref());
+}
+
+fn mp3_cover_panel(
+    ui: &mut Ui<'_>,
+    pal: &Palette,
+    title: &str,
+    metadata: Option<&str>,
+    bitmap: Option<&Bitmap>,
+) {
+    ui.column()
+        .w_fill()
+        .p(12.0)
+        .gap(6.0)
+        .rounded(12.0)
+        .bg(pal.surface)
+        .border(1.0, pal.border)
+        .children(|ui| {
+            ui.text(title).font_semibold();
+            if let Some(metadata) = metadata {
+                ui.text(metadata).mono().text_sm().muted();
+            }
+            if let Some(bitmap) = bitmap {
+                let (width, height) = bitmap.size();
+                if width > 0 && height > 0 {
+                    let max_width = ui.available_width().clamp(160.0, 420.0);
+                    let scale = (max_width / width as f32).min(260.0 / height as f32);
+                    ui.image(bitmap)
+                        .size(width as f32 * scale, height as f32 * scale)
+                        .alt(format!("{title} 内嵌封面预览"));
+                } else {
+                    ui.text("封面尺寸为空，无法显示预览。").muted().text_sm();
+                }
+            } else if metadata.is_some() {
+                ui.text("这一侧有封面元数据，但图像数据无法解码为预览。")
+                    .text_sm()
+                    .text_color(pal.rose);
+            } else {
+                ui.text("这一侧没有内嵌封面。").muted().text_sm();
+            }
+        });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn image_panel(
     ui: &mut Ui<'_>,
@@ -1170,6 +1228,11 @@ pub fn mp3_view(
         app.last_ms
     );
     result_header(ui, app, results, pal, &summary);
+    if comp.left.id3.picture.is_some() || comp.right.id3.picture.is_some() {
+        ensure_mp3_cover_cache(app, comp);
+    }
+    let left_cover = app.mp3_cover.left.clone();
+    let right_cover = app.mp3_cover.right.clone();
 
     let identical = comp.is_identical();
     ui.scroll()
@@ -1247,6 +1310,29 @@ pub fn mp3_view(
                             ui.text(format!("• {difference}")).text_sm();
                         }
                     });
+            }
+
+            if comp.left.id3.picture.is_some() || comp.right.id3.picture.is_some() {
+                ui.text("内嵌封面预览").font_semibold();
+                ui.row().w_fill().gap(10.0).children(|ui| {
+                    mp3_cover_panel(
+                        ui,
+                        pal,
+                        "左侧封面",
+                        comp.left.id3.picture.as_deref(),
+                        left_cover.as_ref(),
+                    );
+                    mp3_cover_panel(
+                        ui,
+                        pal,
+                        "右侧封面",
+                        comp.right.id3.picture.as_deref(),
+                        right_cover.as_ref(),
+                    );
+                });
+                ui.text("预览来自 ID3 标签中首个内嵌封面；完整封面字段仍逐项参与比较与报告。")
+                    .muted()
+                    .text_sm();
             }
 
             ui.column().w_fill().gap(4.0).children(|ui| {
@@ -2138,5 +2224,26 @@ pub fn merge_view(ui: &mut Ui<'_>, app: &mut FCompareApp, pal: &Palette) {
         app.merge.manual_result = None;
         app.merge.edit_draft = None;
         app.merge.message = Some("已丢弃手动编辑，显示自动生成的合并结果。".into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cover_bitmap;
+
+    #[test]
+    fn cover_bitmap_decodes_supported_images_and_rejects_invalid_bytes() {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            2,
+            1,
+            image::Rgba([10, 20, 30, 255]),
+        ))
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .unwrap();
+        let bitmap = cover_bitmap(Some(cursor.get_ref())).expect("valid PNG preview");
+        assert_eq!(bitmap.size(), (2, 1));
+        assert!(cover_bitmap(Some(b"not-an-image")).is_none());
+        assert!(cover_bitmap(None).is_none());
     }
 }
