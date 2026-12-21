@@ -323,6 +323,14 @@ pub struct PendingArchiveExtractAll {
     pub archive_path: PathBuf,
 }
 
+/// The first embedded MP3 cover waiting for a destination from the Save dialog.
+#[derive(Clone)]
+pub struct PendingMp3CoverExport {
+    pub side: TextEditSide,
+    pub source_mp3: PathBuf,
+    pub bytes: Vec<u8>,
+}
+
 /// Apply a sync plan, optionally taking a complete safety snapshot of the
 /// destination root first. The snapshot lives under fcompare's config folder so
 /// it never becomes a visible entry in the compared folders.
@@ -534,6 +542,10 @@ pub struct FCompareApp {
     pub archive_error: Option<String>,
     /// Unified diff waiting for the native Save dialog to choose a destination.
     pub pending_patch: Option<String>,
+    /// An embedded MP3 cover waiting for the native Save dialog.
+    pub pending_mp3_cover: Option<PendingMp3CoverExport>,
+    pub mp3_export_message: Option<String>,
+    pub mp3_export_error: Option<String>,
     /// Feedback from the Explorer context-menu install/uninstall buttons.
     pub explorer_message: Option<String>,
 }
@@ -593,6 +605,9 @@ impl FCompareApp {
             archive_message: None,
             archive_error: None,
             pending_patch: None,
+            pending_mp3_cover: None,
+            mp3_export_message: None,
+            mp3_export_error: None,
             explorer_message: None,
         };
         if let Some(request) = crate::explorer::startup_request() {
@@ -649,6 +664,9 @@ impl FCompareApp {
             self.archive_extract_all = None;
             self.archive_message = None;
             self.archive_error = None;
+            self.pending_mp3_cover = None;
+            self.mp3_export_message = None;
+            self.mp3_export_error = None;
             self.filter.clear();
             self.selected = None;
             self.scroll_request = None;
@@ -671,6 +689,9 @@ impl FCompareApp {
         self.archive_export = None;
         self.archive_message = None;
         self.archive_error = None;
+        self.pending_mp3_cover = None;
+        self.mp3_export_message = None;
+        self.mp3_export_error = None;
     }
 
     /// Swap the two sides of the current editor. Does not re-run the compare;
@@ -694,6 +715,9 @@ impl FCompareApp {
         self.archive_export = None;
         self.archive_message = None;
         self.archive_error = None;
+        self.pending_mp3_cover = None;
+        self.mp3_export_message = None;
+        self.mp3_export_error = None;
     }
 
     fn path_pair(&self) -> Result<(PathBuf, PathBuf), String> {
@@ -783,6 +807,9 @@ impl FCompareApp {
         self.archive_export = None;
         self.archive_message = None;
         self.archive_error = None;
+        self.pending_mp3_cover = None;
+        self.mp3_export_message = None;
+        self.mp3_export_error = None;
         let mode = self.session.mode;
         let started = Instant::now();
         match self.perform_compare() {
@@ -3171,6 +3198,80 @@ impl FCompareApp {
         }
     }
 
+    /// Ask the native Save dialog where to write the original bytes of the
+    /// first embedded MP3 cover. Nothing is written until the user chooses.
+    pub fn open_mp3_cover_export(&mut self, ui: &mut Ui<'_>, side: TextEditSide, bytes: &[u8]) {
+        self.mp3_export_message = None;
+        self.mp3_export_error = None;
+        if bytes.is_empty() {
+            self.mp3_export_error = Some("内嵌封面没有可导出的图像字节。".into());
+            return;
+        }
+        let source_mp3 = if side == TextEditSide::Left {
+            PathBuf::from(self.left_path.trim())
+        } else {
+            PathBuf::from(self.right_path.trim())
+        };
+        let extension = image::guess_format(bytes)
+            .ok()
+            .and_then(|format| format.extensions_str().first().copied())
+            .unwrap_or("bin");
+        let side_key = if side == TextEditSide::Left {
+            "left"
+        } else {
+            "right"
+        };
+        let default_name = format!("fcompare-{side_key}-cover.{extension}");
+        self.pending_mp3_cover = Some(PendingMp3CoverExport {
+            side,
+            source_mp3,
+            bytes: bytes.to_vec(),
+        });
+        let dialog = FileDialog::save_file()
+            .title(format!("导出{}封面", side.label()))
+            .file_name(default_name)
+            .filter("内嵌封面图像", &[extension]);
+        ui.show_file_dialog("mp3-cover-save", dialog);
+    }
+
+    fn finish_mp3_cover_export(&mut self, destination: &Path) {
+        let Some(pending) = self.pending_mp3_cover.take() else {
+            return;
+        };
+        let overwrites_source = destination == pending.source_mp3
+            || match (
+                std::fs::canonicalize(destination),
+                std::fs::canonicalize(&pending.source_mp3),
+            ) {
+                (Ok(destination), Ok(source)) => destination == source,
+                _ => false,
+            };
+        if overwrites_source {
+            self.mp3_export_message = None;
+            self.mp3_export_error = Some("拒绝覆盖源 MP3；请选择其他目标位置。".into());
+            return;
+        }
+        match std::fs::write(destination, &pending.bytes) {
+            Ok(()) => {
+                self.mp3_export_error = None;
+                self.mp3_export_message = Some(format!(
+                    "已导出{}内嵌封面 · {} → {}",
+                    pending.side.label(),
+                    theme::human_bytes(pending.bytes.len() as u64),
+                    destination.display()
+                ));
+            }
+            Err(error) => {
+                self.mp3_export_message = None;
+                self.mp3_export_error = Some(format!(
+                    "无法导出{}内嵌封面到 {}：{error}",
+                    pending.side.label(),
+                    destination.display()
+                ));
+            }
+        }
+    }
+
     /// Ask the native Save dialog where to extract one verified archive entry.
     /// Nothing is written until the dialog returns a user-chosen path.
     pub fn open_archive_export(
@@ -3935,6 +4036,24 @@ impl FCompareApp {
                 self.archive_extract_all = None;
                 self.archive_error =
                     Some("Could not open the system folder picker to extract the archive.".into());
+            }
+            _ => {}
+        }
+
+        match ui.file_dialog_outcome("mp3-cover-save") {
+            Some(FileDialogOutcome::Chosen(paths)) => {
+                if let Some(path) = paths.first().cloned() {
+                    self.finish_mp3_cover_export(&path);
+                } else {
+                    self.pending_mp3_cover = None;
+                }
+            }
+            Some(FileDialogOutcome::Cancelled) => {
+                self.pending_mp3_cover = None;
+            }
+            Some(FileDialogOutcome::Unavailable) => {
+                self.pending_mp3_cover = None;
+                self.mp3_export_error = Some("无法打开系统保存对话框来导出内嵌封面。".into());
             }
             _ => {}
         }

@@ -12,7 +12,7 @@ use fcompare_core::{
     table_row_tsv,
 };
 
-use crate::app::{FCompareApp, ImageCache, Results};
+use crate::app::{FCompareApp, ImageCache, Results, TextEditSide};
 use crate::theme::{self, Palette};
 use crate::views::{apply_view_filter, filter_bar, minor_text_key, navigate, result_header};
 
@@ -484,7 +484,8 @@ fn mp3_cover_panel(
     title: &str,
     metadata: Option<&str>,
     bitmap: Option<&Bitmap>,
-) {
+) -> bool {
+    let mut export_requested = false;
     ui.column()
         .w_fill()
         .p(12.0)
@@ -515,7 +516,11 @@ fn mp3_cover_panel(
             } else {
                 ui.text("这一侧没有内嵌封面。").muted().text_sm();
             }
+            if metadata.is_some() && ui.button("导出封面…").small().outline().clicked() {
+                export_requested = true;
+            }
         });
+    export_requested
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1233,6 +1238,7 @@ pub fn mp3_view(
     }
     let left_cover = app.mp3_cover.left.clone();
     let right_cover = app.mp3_cover.right.clone();
+    let mut export_request: Option<TextEditSide> = None;
 
     let identical = comp.is_identical();
     ui.scroll()
@@ -1315,24 +1321,52 @@ pub fn mp3_view(
             if comp.left.id3.picture.is_some() || comp.right.id3.picture.is_some() {
                 ui.text("内嵌封面预览").font_semibold();
                 ui.row().w_fill().gap(10.0).children(|ui| {
-                    mp3_cover_panel(
+                    if mp3_cover_panel(
                         ui,
                         pal,
                         "左侧封面",
                         comp.left.id3.picture.as_deref(),
                         left_cover.as_ref(),
-                    );
-                    mp3_cover_panel(
+                    ) {
+                        export_request = Some(TextEditSide::Left);
+                    }
+                    if mp3_cover_panel(
                         ui,
                         pal,
                         "右侧封面",
                         comp.right.id3.picture.as_deref(),
                         right_cover.as_ref(),
-                    );
+                    ) {
+                        export_request = Some(TextEditSide::Right);
+                    }
                 });
                 ui.text("预览来自 ID3 标签中首个内嵌封面；完整封面字段仍逐项参与比较与报告。")
                     .muted()
                     .text_sm();
+                if let Some(message) = app.mp3_export_message.clone() {
+                    ui.row()
+                        .w_fill()
+                        .p(10.0)
+                        .gap(8.0)
+                        .rounded(10.0)
+                        .bg(pal.green_soft)
+                        .children(|ui| {
+                            ui.text("✓").font_bold().text_color(pal.green);
+                            ui.text(message).font_medium().text_color(pal.green);
+                        });
+                }
+                if let Some(error) = app.mp3_export_error.clone() {
+                    ui.row()
+                        .w_fill()
+                        .p(10.0)
+                        .gap(8.0)
+                        .rounded(10.0)
+                        .bg(pal.rose_soft)
+                        .children(|ui| {
+                            ui.text("!").font_bold().text_color(pal.rose);
+                            ui.text(error).font_medium().text_color(pal.rose);
+                        });
+                }
             }
 
             ui.column().w_fill().gap(4.0).children(|ui| {
@@ -1388,6 +1422,16 @@ pub fn mp3_view(
                 .muted()
                 .text_sm();
         });
+
+    if let Some(side) = export_request {
+        let bytes = match side {
+            TextEditSide::Left => comp.left.id3.picture_bytes.as_deref(),
+            TextEditSide::Right => comp.right.id3.picture_bytes.as_deref(),
+        };
+        if let Some(bytes) = bytes {
+            app.open_mp3_cover_export(ui, side, bytes);
+        }
+    }
 }
 
 // -------------------------------------------------------------------------- version view

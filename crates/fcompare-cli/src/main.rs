@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use fcompare_core::mp3::inspect_mp3_file;
 use fcompare_core::{
     CompareMode, Error, FolderOptions, ImageCompareOptions, Report, ReportFormat, Result,
     TableCompareOptions, TextCompareOptions, TextEncodingChoice, VersionScheme, compare_archives,
@@ -121,6 +122,19 @@ enum Command {
         /// New or existing empty directory to receive the files
         output_dir: PathBuf,
     },
+    /// Save the first embedded ID3 APIC/PIC cover from an MP3
+    #[command(
+        long_about = "Save the first embedded ID3 APIC/PIC cover from an MP3 as its original image bytes.\n\nThe MP3 file is read only; existing OUTPUT files are replaced only with --force, and OUTPUT must not be the source MP3 itself. Metadata parsing runs before anything is written. Exit codes: 0 = cover written, 2 = no embedded cover, unreadable MP3 or invalid destination."
+    )]
+    ExtractCover {
+        /// MP3 file to inspect
+        input: PathBuf,
+        /// Destination image file (for example cover.png or cover.jpg)
+        output: PathBuf,
+        /// Replace OUTPUT when it already exists
+        #[arg(long)]
+        force: bool,
+    },
     /// Preview or apply a folder sync, with safety snapshots before writes
     #[command(
         long_about = "Preview or apply a folder synchronization plan.\n\nBy default this is a dry run: it prints the complete plan, including items left for manual review, but writes nothing. With --apply, every destination root is snapshotted under --backup-dir (or fcompare's normal backups folder) before any change. Existing snapshot records can be inspected and restored from the desktop Restore points dialog.\n\nExit codes: 0 = in sync or applied without errors or manual-review items; 1 = plan has changes (dry run), or items remain for manual review/errors occurred; 2 = invalid arguments or I/O error. Folder filters such as --include, --exclude and --no-recursive are the normal top-level options."
@@ -208,7 +222,7 @@ enum Command {
     name = "fcompare",
     version,
     about = "fcompare - featherweight compare toolbox",
-    long_about = "A fast, native compare toolbox: text, folders, ZIP archives, tables, images, hex, MP3 and versions.\n\nExit codes: 0 = identical, clean merge, or the patch/extraction succeeded; 1 = differences found or conflicts remain in a merge; 2 = error or invalid usage.\n\nText comparisons can write their unified diff to a file with --patch-out <PATH>.\nUse `fcompare merge <BASE> <LEFT> <RIGHT> [--output <PATH>]` for a three-way text merge.\nUse `fcompare patch <TARGET> <PATCH> [--output <PATH> | --in-place]` to preview or strictly apply a unified diff.\nUse `fcompare extract <ARCHIVE> <ENTRY> <OUTPUT> [--force]` to save one verified ZIP entry.\nUse `fcompare extract-all <ARCHIVE> <OUTPUT_DIR>` to extract every file entry into a new or empty folder.\nUse `fcompare sync <LEFT_DIR> <RIGHT_DIR> [--direction left-to-right|right-to-left|both-ways] [--apply]` to preview or safely apply a folder sync.\nUse `fcompare backups [--backup-dir <DIR>]` and `fcompare restore <GROUP_OR_SNAPSHOT> [--backup-dir <DIR>] [--apply]` to list and restore saved sync snapshots.\nUse `fcompare text-backups [--backup-dir <DIR>]` and `fcompare text-restore <INDEX_OR_BACKUP_NAME> [--backup-dir <DIR>] [--apply]` to list and restore saved text safety copies.\nFolder comparisons can label byte-identical one-sided files as renamed with --detect-renames. Repeatable --include and --exclude globs filter folder and sync file entries.\nTable mode also compares JSON arrays of objects, JSON Lines, and XLSX worksheets (first sheet by default; use --xlsx-sheet to select another; read-only). Numeric table cells can ignore differences within --numeric-tolerance, optionally limited to --numeric-tolerance-columns; add --relative-numeric-tolerance for scale-relative comparison. --numeric-tolerance-overrides COLUMN=TOLERANCE,... gives individual columns their own absolute threshold; --relative-numeric-tolerance-overrides COLUMN=TOLERANCE,... sets per-column relative thresholds. When a numeric tolerance is active, grouped thousands (1,234.50) and trailing percentages (12.5%) are understood.",
+    long_about = "A fast, native compare toolbox: text, folders, ZIP archives, tables, images, hex, MP3 and versions.\n\nExit codes: 0 = identical, clean merge, or the patch/extraction succeeded; 1 = differences found or conflicts remain in a merge; 2 = error or invalid usage.\n\nText comparisons can write their unified diff to a file with --patch-out <PATH>.\nUse `fcompare merge <BASE> <LEFT> <RIGHT> [--output <PATH>]` for a three-way text merge.\nUse `fcompare patch <TARGET> <PATCH> [--output <PATH> | --in-place]` to preview or strictly apply a unified diff.\nUse `fcompare extract <ARCHIVE> <ENTRY> <OUTPUT> [--force]` to save one verified ZIP entry.\nUse `fcompare extract-all <ARCHIVE> <OUTPUT_DIR>` to extract every file entry into a new or empty folder.\nUse `fcompare extract-cover <MP3> <OUTPUT> [--force]` to save the first embedded ID3 cover as its original image bytes.\nUse `fcompare sync <LEFT_DIR> <RIGHT_DIR> [--direction left-to-right|right-to-left|both-ways] [--apply]` to preview or safely apply a folder sync.\nUse `fcompare backups [--backup-dir <DIR>]` and `fcompare restore <GROUP_OR_SNAPSHOT> [--backup-dir <DIR>] [--apply]` to list and restore saved sync snapshots.\nUse `fcompare text-backups [--backup-dir <DIR>]` and `fcompare text-restore <INDEX_OR_BACKUP_NAME> [--backup-dir <DIR>] [--apply]` to list and restore saved text safety copies.\nFolder comparisons can label byte-identical one-sided files as renamed with --detect-renames. Repeatable --include and --exclude globs filter folder and sync file entries.\nTable mode also compares JSON arrays of objects, JSON Lines, and XLSX worksheets (first sheet by default; use --xlsx-sheet to select another; read-only). Numeric table cells can ignore differences within --numeric-tolerance, optionally limited to --numeric-tolerance-columns; add --relative-numeric-tolerance for scale-relative comparison. --numeric-tolerance-overrides COLUMN=TOLERANCE,... gives individual columns their own absolute threshold; --relative-numeric-tolerance-overrides COLUMN=TOLERANCE,... sets per-column relative thresholds. When a numeric tolerance is active, grouped thousands (1,234.50) and trailing percentages (12.5%) are understood.",
     arg_required_else_help = true
 )]
 struct Cli {
@@ -1420,6 +1434,45 @@ fn run_extract_all(archive: &Path, output_dir: &Path) -> std::result::Result<(),
     Ok(())
 }
 
+fn run_extract_cover(input: &Path, output: &Path, force: bool) -> std::result::Result<(), String> {
+    let info = inspect_mp3_file(input)
+        .map_err(|error| format!("could not read {}: {error}", input.display()))?;
+    let Some(bytes) = info.id3.picture_bytes.as_deref() else {
+        return Err(format!(
+            "{} has no embedded ID3 APIC/PIC cover",
+            input.display()
+        ));
+    };
+    if bytes.is_empty() {
+        return Err(format!(
+            "{} has an empty embedded ID3 cover",
+            input.display()
+        ));
+    }
+    let same_source = output == input
+        || (output.exists()
+            && std::fs::canonicalize(output).ok() == std::fs::canonicalize(input).ok());
+    if same_source {
+        return Err(
+            "OUTPUT must differ from INPUT; refusing to overwrite the source MP3".to_owned(),
+        );
+    }
+    if output.exists() && !force {
+        return Err(format!(
+            "{} already exists; pass --force to overwrite it",
+            output.display()
+        ));
+    }
+    std::fs::write(output, bytes)
+        .map_err(|error| format!("could not write {}: {error}", output.display()))?;
+    eprintln!(
+        "fcompare: wrote embedded cover ({} bytes) → {}",
+        bytes.len(),
+        output.display()
+    );
+    Ok(())
+}
+
 fn run_patch(
     target: &Path,
     patch_path: &Path,
@@ -1598,6 +1651,20 @@ fn main() -> ExitCode {
     }) = &cli.command
     {
         return match run_extract_all(archive, output_dir) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("fcompare: {message}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    if let Some(Command::ExtractCover {
+        input,
+        output,
+        force,
+    }) = &cli.command
+    {
+        return match run_extract_cover(input, output, *force) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("fcompare: {message}");
@@ -2536,5 +2603,80 @@ mod tests {
         .expect("folder text encoding should parse");
         let options = folder_options(&cli).unwrap();
         assert_eq!(options.text_encoding, TextEncodingChoice::Utf16Le);
+    }
+
+    #[test]
+    fn extract_cover_writes_exact_raw_bytes_and_respects_force_and_source_guard() {
+        let dir = scratch_dir("extract-cover");
+        let input = dir.join("cover.mp3");
+        let output = dir.join("cover.png");
+        let cover = b"\x89PNG\r\n\x1a\nraw-cover-bytes";
+
+        let mut payload = vec![3_u8];
+        payload.extend_from_slice(b"image/png\x00");
+        payload.push(3);
+        payload.extend_from_slice(b"front\x00");
+        payload.extend_from_slice(cover);
+        let mut body = b"APIC".to_vec();
+        body.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        body.extend_from_slice(&[0, 0]);
+        body.extend_from_slice(&payload);
+        let mut file = vec![b'I', b'D', b'3', 3, 0, 0];
+        file.extend_from_slice(&[
+            ((body.len() >> 21) & 0x7F) as u8,
+            ((body.len() >> 14) & 0x7F) as u8,
+            ((body.len() >> 7) & 0x7F) as u8,
+            (body.len() & 0x7F) as u8,
+        ]);
+        file.extend_from_slice(&body);
+        let mut audio_frame = vec![0_u8; 417];
+        audio_frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+        file.extend_from_slice(&audio_frame);
+        std::fs::write(&input, &file).unwrap();
+
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "extract-cover",
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            "--force",
+        ])
+        .expect("extract-cover should parse");
+        match cli.command {
+            Some(Command::ExtractCover {
+                input: parsed_input,
+                output: parsed_output,
+                force,
+            }) => {
+                assert_eq!(parsed_input, input);
+                assert_eq!(parsed_output, output);
+                assert!(force);
+            }
+            other => panic!("expected ExtractCover command, got {other:?}"),
+        }
+
+        run_extract_cover(&input, &output, false).unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), cover);
+        assert!(
+            run_extract_cover(&input, &output, false)
+                .unwrap_err()
+                .contains("already exists")
+        );
+        std::fs::write(&output, b"old").unwrap();
+        run_extract_cover(&input, &output, true).unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), cover);
+        assert!(
+            run_extract_cover(&input, &input, true)
+                .unwrap_err()
+                .contains("OUTPUT must differ from INPUT")
+        );
+
+        let audio_only = dir.join("audio-only.mp3");
+        std::fs::write(&audio_only, &audio_frame).unwrap();
+        let error = run_extract_cover(&audio_only, &dir.join("none.png"), false).unwrap_err();
+        assert!(
+            error.contains("has no embedded ID3 APIC/PIC cover"),
+            "{error}"
+        );
     }
 }
