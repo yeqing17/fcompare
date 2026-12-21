@@ -5,6 +5,7 @@
 //! strings and cached cell values; it does not evaluate formulas or apply
 //! number/date formats. Rich inline and shared text is concatenated.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use roxmltree::Node;
@@ -44,6 +45,10 @@ pub fn read_xlsx_first_sheet(path: &Path) -> Result<XlsxSheet> {
 /// falling back to the formula text prefixed with `=` when no cached value was
 /// saved.
 pub fn read_xlsx_sheet(path: &Path, selector: &str) -> Result<XlsxSheet> {
+    read_xlsx_sheet_impl(path, selector, false)
+}
+
+fn read_xlsx_sheet_impl(path: &Path, selector: &str, convert_dates: bool) -> Result<XlsxSheet> {
     let entries = list_archive(path)?;
     let workbook = read_part(path, &entries, "xl/workbook.xml")?;
     let relationships = read_part(path, &entries, "xl/_rels/workbook.xml.rels")?;
@@ -61,7 +66,25 @@ pub fn read_xlsx_sheet(path: &Path, selector: &str) -> Result<XlsxSheet> {
         }
         None => Vec::new(),
     };
-    let records = parse_sheet_xml(&worksheet, &shared).map_err(|error| xlsx_error(path, error))?;
+    let date_styles = if convert_dates {
+        match find_part(&entries, "xl/styles.xml") {
+            Some(entry) => {
+                let bytes = read_archive_entry(path, entry)?;
+                let xml = String::from_utf8_lossy(&bytes);
+                parse_date_styles(&xml).map_err(|error| xlsx_error(path, error))?
+            }
+            None => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    let records = parse_sheet_xml_with_options(
+        &worksheet,
+        &shared,
+        &date_styles,
+        convert_dates && workbook_uses_1904(&workbook),
+    )
+    .map_err(|error| xlsx_error(path, error))?;
     Ok(XlsxSheet { name, records })
 }
 
@@ -78,8 +101,8 @@ pub fn compare_xlsx_files(
     right: &Path,
     options: &TableCompareOptions,
 ) -> Result<TableComparison> {
-    let left_sheet = read_xlsx_sheet(left, &options.xlsx_sheet)?;
-    let right_sheet = read_xlsx_sheet(right, &options.xlsx_sheet)?;
+    let left_sheet = read_xlsx_sheet_impl(left, &options.xlsx_sheet, options.parse_dates)?;
+    let right_sheet = read_xlsx_sheet_impl(right, &options.xlsx_sheet, options.parse_dates)?;
     let mut grid_options = options.clone();
     grid_options.delimiter = b'\t';
     let left_grid = records_to_tsv(&left_sheet.records);
@@ -242,7 +265,17 @@ fn collect_plain_text(node: Node<'_, '_>) -> String {
     text
 }
 
+#[cfg(test)]
 fn parse_sheet_xml(xml: &str, shared: &[String]) -> XmlResult<Vec<Vec<String>>> {
+    parse_sheet_xml_with_options(xml, shared, &[], false)
+}
+
+fn parse_sheet_xml_with_options(
+    xml: &str,
+    shared: &[String],
+    date_styles: &[bool],
+    date_1904: bool,
+) -> XmlResult<Vec<Vec<String>>> {
     let document = roxmltree::Document::parse(xml)
         .map_err(|error| format!("invalid worksheet XML: {error}"))?;
     let root = document.root_element();
@@ -283,7 +316,7 @@ fn parse_sheet_xml(xml: &str, shared: &[String]) -> XmlResult<Vec<Vec<String>>> 
                 None => next_column,
             };
             next_column = column + 1;
-            let value = cell_value(cell, shared)?;
+            let value = cell_value(cell, shared, date_styles, date_1904)?;
             let record = &mut records[row_index];
             if record.len() <= column {
                 record.resize(column + 1, String::new());
@@ -309,7 +342,12 @@ fn column_index(reference: &str) -> XmlResult<usize> {
     Ok(index - 1)
 }
 
-fn cell_value(cell: Node<'_, '_>, shared: &[String]) -> XmlResult<String> {
+fn cell_value(
+    cell: Node<'_, '_>,
+    shared: &[String],
+    date_styles: &[bool],
+    date_1904: bool,
+) -> XmlResult<String> {
     let kind = cell.attribute("t").unwrap_or("n");
     if kind == "inlineStr" {
         let inline = cell
@@ -344,14 +382,171 @@ fn cell_value(cell: Node<'_, '_>, shared: &[String]) -> XmlResult<String> {
             Some(other) => other.to_owned(),
             None => String::new(),
         }),
-        _ => Ok(if let Some(value) = value {
-            value.to_owned()
-        } else if let Some(formula) = formula {
-            format!("={formula}")
-        } else {
-            String::new()
-        }),
+        _ => {
+            if kind == "n"
+                && let Some(value) = value
+                && let Some(style) = cell
+                    .attribute("s")
+                    .and_then(|style| style.trim().parse::<usize>().ok())
+                && date_styles.get(style).copied().unwrap_or(false)
+                && let Ok(serial) = value.trim().parse::<f64>()
+                && let Some(iso) = excel_serial_to_iso(serial, date_1904)
+            {
+                return Ok(iso);
+            }
+            Ok(if let Some(value) = value {
+                value.to_owned()
+            } else if let Some(formula) = formula {
+                format!("={formula}")
+            } else {
+                String::new()
+            })
+        }
     }
+}
+
+fn workbook_uses_1904(xml: &str) -> bool {
+    roxmltree::Document::parse(xml)
+        .ok()
+        .and_then(|document| {
+            document
+                .root_element()
+                .attribute("date1904")
+                .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+        })
+        .unwrap_or(false)
+}
+
+fn parse_date_styles(xml: &str) -> XmlResult<Vec<bool>> {
+    let document =
+        roxmltree::Document::parse(xml).map_err(|error| format!("invalid styles.xml: {error}"))?;
+    let root = document.root_element();
+    if root.tag_name().name() != "styleSheet" {
+        return Err("styles.xml is not a styleSheet document".to_owned());
+    }
+    let mut custom = HashMap::new();
+    for number_format in root
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "numFmt")
+    {
+        if let (Some(id), Some(code)) = (
+            number_format
+                .attribute("numFmtId")
+                .and_then(|value| value.parse::<u32>().ok()),
+            number_format.attribute("formatCode"),
+        ) {
+            custom.insert(id, is_date_format_code(code));
+        }
+    }
+    let cell_formats = root
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "cellXfs")
+        .ok_or_else(|| "styles.xml has no cellXfs".to_owned())?;
+    Ok(cell_formats
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().name() == "xf")
+        .map(|style| {
+            let id = style
+                .attribute("numFmtId")
+                .and_then(|value| value.parse::<u32>().ok())
+                .unwrap_or(0);
+            custom
+                .get(&id)
+                .copied()
+                .unwrap_or_else(|| is_builtin_date_format(id))
+        })
+        .collect())
+}
+
+fn is_builtin_date_format(id: u32) -> bool {
+    matches!(id, 14..=22 | 27..=36 | 45..=47 | 50..=58)
+}
+
+fn is_date_format_code(code: &str) -> bool {
+    let mut scrubbed = String::new();
+    let mut characters = code.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '"' => {
+                for next in characters.by_ref() {
+                    if next == '"' {
+                        break;
+                    }
+                }
+            }
+            '\\' | '_' | '*' => {
+                characters.next();
+            }
+            '[' => {
+                let mut bracketed = String::new();
+                for next in characters.by_ref() {
+                    if next == ']' {
+                        break;
+                    }
+                    bracketed.push(next);
+                }
+                if !bracketed.is_empty()
+                    && bracketed
+                        .chars()
+                        .all(|value| matches!(value, 'h' | 'm' | 's' | 'H' | 'M' | 'S'))
+                {
+                    scrubbed.push('h');
+                }
+            }
+            _ => scrubbed.push(character.to_ascii_lowercase()),
+        }
+    }
+    scrubbed
+        .bytes()
+        .any(|character| matches!(character, b'd' | b'm' | b'y' | b'h' | b's'))
+}
+
+fn excel_serial_to_iso(serial: f64, date_1904: bool) -> Option<String> {
+    if !serial.is_finite() || serial < 0.0 {
+        return None;
+    }
+    let serial = if date_1904 { serial + 1462.0 } else { serial };
+    let total_milliseconds = (serial * 86_400_000.0).round() as i128;
+    let serial_day = total_milliseconds.div_euclid(86_400_000);
+    if serial_day == 60 {
+        return None;
+    }
+    let unix_day = if serial_day < 60 {
+        serial_day - 25568
+    } else {
+        serial_day - 25569
+    };
+    let (year, month, day) = civil_from_days(unix_day);
+    if !(1..=9999).contains(&year) {
+        return None;
+    }
+    let milliseconds = total_milliseconds.rem_euclid(86_400_000);
+    let hour = milliseconds / 3_600_000;
+    let minute = milliseconds % 3_600_000 / 60_000;
+    let second = milliseconds % 60_000 / 1000;
+    let fraction = milliseconds % 1000;
+    Some(if fraction == 0 {
+        format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+    } else {
+        format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{fraction:03}Z")
+    })
+}
+
+fn civil_from_days(days: i128) -> (i128, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (
+        year + i128::from(month <= 2),
+        u32::try_from(month).ok().unwrap_or(1),
+        u32::try_from(day).ok().unwrap_or(1),
+    )
 }
 
 fn records_to_tsv(records: &[Vec<String>]) -> String {
@@ -380,6 +575,7 @@ mod tests {
     const RELATIONSHIPS: &str = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#;
     const SHARED: &str = r#"<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="2" uniqueCount="2"><si><t>Name</t></si><si><r><t>Gr</t></r><r><t>ace</t></r></si></sst>"#;
     const SHEET: &str = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>id</t></is></c><c r="B1" t="s"><v>0</v></c></row><row r="2"><c r="A2"><v>42</v></c><c r="D2" t="s"><v>1</v></c></row><row r="3"><c r="A3" t="b"><v>1</v></c><c r="B3" t="str"><f>1+1</f><v>two</v></c></row></sheetData></worksheet>"#;
+    const DATE_STYLES: &str = r#"<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy-mm-dd hh:mm:ss"/><numFmt numFmtId="165" formatCode="0.00E+00;@"/></numFmts><cellXfs count="4"><xf numFmtId="0"/><xf numFmtId="164" applyNumberFormat="1"/><xf numFmtId="14" applyNumberFormat="1"/><xf numFmtId="165" applyNumberFormat="1"/></cellXfs></styleSheet>"#;
 
     fn make_xlsx(sheet: &str, shared: Option<&str>) -> Vec<u8> {
         let mut parts = vec![
@@ -395,6 +591,19 @@ mod tests {
             parts.push(("xl/sharedStrings.xml", shared.as_bytes(), true));
         }
         make_zip(&parts)
+    }
+
+    fn make_xlsx_with_styles(sheet: &str, styles: &str) -> Vec<u8> {
+        make_zip(&[
+            ("xl/workbook.xml", WORKBOOK.as_bytes(), false),
+            (
+                "xl/_rels/workbook.xml.rels",
+                RELATIONSHIPS.as_bytes(),
+                false,
+            ),
+            ("xl/worksheets/sheet1.xml", sheet.as_bytes(), true),
+            ("xl/styles.xml", styles.as_bytes(), true),
+        ])
     }
 
     fn temp_path(name: &str) -> PathBuf {
@@ -510,6 +719,86 @@ mod tests {
         };
         assert!(
             compare_xlsx_files(&left, &right, &id_only)
+                .unwrap()
+                .is_identical()
+        );
+        let _ = std::fs::remove_file(left);
+        let _ = std::fs::remove_file(right);
+    }
+
+    #[test]
+    fn recognizes_date_number_formats_and_excel_serial_datetimes() {
+        assert_eq!(
+            parse_date_styles(DATE_STYLES).unwrap(),
+            vec![false, true, true, false]
+        );
+        assert!(is_date_format_code("yyyy-mm-dd hh:mm:ss"));
+        assert!(is_date_format_code("[h]:mm:ss"));
+        assert!(is_date_format_code("[$-409]d-mmm-yy"));
+        assert!(!is_date_format_code("0.00E+00"));
+        assert!(!is_date_format_code("\"day\" 0.00"));
+        assert!(!workbook_uses_1904(WORKBOOK));
+        assert!(workbook_uses_1904(
+            &WORKBOOK.replace("<workbook ", "<workbook date1904=\"1\" ")
+        ));
+        assert_eq!(
+            excel_serial_to_iso(25569.0, false).as_deref(),
+            Some("1970-01-01T00:00:00Z")
+        );
+        assert_eq!(
+            excel_serial_to_iso(45292.5, false).as_deref(),
+            Some("2024-01-01T12:00:00Z")
+        );
+        assert_eq!(
+            excel_serial_to_iso(45_293.127_835_648_15, false).as_deref(),
+            Some("2024-01-02T03:04:05Z")
+        );
+        assert_eq!(excel_serial_to_iso(60.0, false), None);
+        assert_eq!(
+            excel_serial_to_iso(0.0, true).as_deref(),
+            Some("1904-01-01T00:00:00Z")
+        );
+        assert_eq!(
+            excel_serial_to_iso(1.25, true).as_deref(),
+            Some("1904-01-02T06:00:00Z")
+        );
+    }
+
+    #[test]
+    fn parse_dates_mode_reads_styled_xlsx_cells_as_iso_strings() {
+        let left_xml = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+<row r="1"><c r="A1" t="inlineStr"><is><t>id</t></is></c><c r="B1" t="inlineStr"><is><t>when</t></is></c></row>
+<row r="2"><c r="A2"><v>1</v></c><c r="B2" s="1"><v>45293.127835648148</v></c></row>
+<row r="3"><c r="A3"><v>2</v></c><c r="B3" s="2"><v>45292</v></c></row>
+<row r="4"><c r="A4"><v>3</v></c><c r="B4" s="3"><v>1234.5</v></c></row>
+</sheetData></worksheet>"#;
+        let right_xml = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+<row r="1"><c r="A1" t="inlineStr"><is><t>id</t></is></c><c r="B1" t="inlineStr"><is><t>when</t></is></c></row>
+<row r="2"><c r="A2"><v>1</v></c><c r="B2" t="inlineStr"><is><t>2024-01-02T03:04:05Z</t></is></c></row>
+<row r="3"><c r="A3"><v>2</v></c><c r="B3" t="inlineStr"><is><t>2024-01-01T00:00:00Z</t></is></c></row>
+<row r="4"><c r="A4"><v>3</v></c><c r="B4" t="inlineStr"><is><t>1234.5</t></is></c></row>
+</sheetData></worksheet>"#;
+        let left = temp_path("styled-dates-left.xlsx");
+        let right = temp_path("styled-dates-right.xlsx");
+        std::fs::write(&left, make_xlsx_with_styles(left_xml, DATE_STYLES)).unwrap();
+        std::fs::write(&right, make_xlsx(right_xml, None)).unwrap();
+
+        let raw = compare_xlsx_files(&left, &right, &TableCompareOptions::default()).unwrap();
+        assert!(!raw.is_identical());
+        assert_eq!(
+            read_xlsx_sheet_impl(&left, "", false).unwrap().records[1][1],
+            "45293.127835648148"
+        );
+        let parsed = read_xlsx_sheet_impl(&left, "", true).unwrap();
+        assert_eq!(parsed.records[1][1], "2024-01-02T03:04:05Z");
+        assert_eq!(parsed.records[2][1], "2024-01-01T00:00:00Z");
+        assert_eq!(parsed.records[3][1], "1234.5");
+        let dates = TableCompareOptions {
+            parse_dates: true,
+            ..TableCompareOptions::default()
+        };
+        assert!(
+            compare_xlsx_files(&left, &right, &dates)
                 .unwrap()
                 .is_identical()
         );
