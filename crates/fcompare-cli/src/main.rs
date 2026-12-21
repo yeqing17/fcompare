@@ -286,6 +286,9 @@ struct Cli {
     /// Table: align columns by header name (case-insensitive, trimmed) in left-to-right order; requires headers
     #[arg(long)]
     align_columns_by_name: bool,
+    /// Table: zero-based columns to exclude from comparison, comma separated; applied after --compare-columns
+    #[arg(long, value_name = "COLUMNS")]
+    ignore_columns: Option<String>,
     /// Table: explicit LEFT=RIGHT column-name pairs, comma separated (e.g. "id=UID, qty=quantity"); implies name alignment
     #[arg(long, value_name = "LEFT=RIGHT,...")]
     column_aliases: Option<String>,
@@ -692,6 +695,10 @@ fn run(cli: &Cli) -> Result<Outcome> {
                 },
                 compare_columns: match &cli.compare_columns {
                     Some(spec) => parse_columns(spec, "--compare-columns")?,
+                    None => Vec::new(),
+                },
+                ignore_columns: match &cli.ignore_columns {
+                    Some(spec) => parse_columns(spec, "--ignore-columns")?,
                     None => Vec::new(),
                 },
                 align_columns_by_name: cli.align_columns_by_name,
@@ -1865,6 +1872,29 @@ mod tests {
     }
 
     #[test]
+    fn ignore_columns_table_flag_parses_and_validates_column_syntax() {
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "table",
+            "--compare-columns",
+            "0,1,2",
+            "--ignore-columns",
+            "2, 1",
+            "left.csv",
+            "right.csv",
+        ])
+        .expect("ignore columns flag should parse");
+        assert_eq!(cli.compare_columns.as_deref(), Some("0,1,2"));
+        assert_eq!(cli.ignore_columns.as_deref(), Some("2, 1"));
+        assert_eq!(
+            parse_columns(cli.ignore_columns.as_deref().unwrap(), "--ignore-columns").unwrap(),
+            vec![2, 1]
+        );
+        assert!(parse_columns("1,x", "--ignore-columns").is_err());
+    }
+
+    #[test]
     fn text_encoding_option_parses_known_names_and_rejects_unknown() {
         let cli = Cli::try_parse_from([
             "fcompare",
@@ -1891,6 +1921,7 @@ mod tests {
         let cli = Cli::try_parse_from(["fcompare", "--mode", "table", "left.csv", "right.csv"])
             .expect("table defaults should parse");
         assert!(cli.compare_columns.is_none());
+        assert!(cli.ignore_columns.is_none());
         assert!(!cli.keep_empty_rows);
         assert_eq!(cli.numeric_tolerance, 0.0);
         assert_eq!(cli.relative_numeric_tolerance, 0.0);

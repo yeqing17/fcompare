@@ -723,6 +723,29 @@ pub fn input_card(ui: &mut Ui<'_>, app: &mut FCompareApp, pal: &Palette) {
                             }
                         });
                     });
+                    ui.column().w_fill().gap(4.0).children(|ui| {
+                        ui.text("忽略列（从 1 开始）").text_sm().muted();
+                        let mut ignore_text = app
+                            .session
+                            .table
+                            .ignore_columns
+                            .iter()
+                            .map(|i| (i + 1).to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        if ui
+                            .text_input(&mut ignore_text)
+                            .placeholder("留空 = 不忽略；例如 2, 4")
+                            .w_fill()
+                            .changed()
+                        {
+                            app.session.table.ignore_columns = parse_index_list(&ignore_text);
+                            changed = true;
+                        }
+                        ui.text("从比较列中排除这些列；键列仍用于对齐行，且至少保留一个比较列。")
+                            .text_sm()
+                            .muted();
+                    });
                     ui.row().w_fill().gap(12.0).items_end().children(|ui| {
                         ui.column().w(380.0).gap(4.0).children(|ui| {
                             ui.text("XLSX 工作表").text_sm().muted();

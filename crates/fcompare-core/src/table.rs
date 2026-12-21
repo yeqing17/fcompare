@@ -29,6 +29,12 @@ pub struct TableCompareOptions {
     pub key_columns: Vec<usize>,
     /// Columns to compare; empty means every column.
     pub compare_columns: Vec<usize>,
+    /// Zero-based columns to exclude from the compared columns. Applied after
+    /// `compare_columns`; ignored columns are validated against that selection
+    /// and at least one compared column must remain. Keys still align rows even
+    /// when a key column is also ignored for comparison.
+    #[serde(default)]
+    pub ignore_columns: Vec<usize>,
     /// Match columns by header name instead of position. Requires a header row.
     /// The left header order is authoritative; unmatched right columns are appended.
     #[serde(default)]
@@ -84,6 +90,7 @@ impl Default for TableCompareOptions {
             ignore_whitespace: false,
             key_columns: Vec::new(),
             compare_columns: Vec::new(),
+            ignore_columns: Vec::new(),
             align_columns_by_name: false,
             column_aliases: String::new(),
             ignore_empty_rows: true,
@@ -121,6 +128,11 @@ impl TableCompareOptions {
 
     pub fn with_compare_columns(mut self, columns: impl IntoIterator<Item = usize>) -> Self {
         self.compare_columns = columns.into_iter().collect();
+        self
+    }
+
+    pub fn with_ignore_columns(mut self, columns: impl IntoIterator<Item = usize>) -> Self {
+        self.ignore_columns = columns.into_iter().collect();
         self
     }
 
@@ -697,19 +709,44 @@ fn make_changed_columns(
 }
 
 fn compare_columns(width: usize, options: &TableCompareOptions) -> Result<Vec<usize>> {
-    if options.compare_columns.is_empty() {
-        return Ok((0..width).collect());
-    }
     let mut columns = Vec::new();
-    for &column in &options.compare_columns {
+    if options.compare_columns.is_empty() {
+        columns.extend(0..width);
+    } else {
+        for &column in &options.compare_columns {
+            if column >= width {
+                return Err(Error::message(format!(
+                    "compare column index {column} is out of range for a table with {width} column(s)"
+                )));
+            }
+            if !columns.contains(&column) {
+                columns.push(column);
+            }
+        }
+    }
+    let mut ignored = Vec::new();
+    for &column in &options.ignore_columns {
         if column >= width {
             return Err(Error::message(format!(
-                "compare column index {column} is out of range for a table with {width} column(s)"
+                "ignore column index {column} is out of range for a table with {width} column(s)"
             )));
         }
         if !columns.contains(&column) {
-            columns.push(column);
+            return Err(Error::message(format!(
+                "ignore column {column} is not in the compared columns"
+            )));
         }
+        if !ignored.contains(&column) {
+            ignored.push(column);
+        }
+    }
+    if !ignored.is_empty() {
+        columns.retain(|column| !ignored.contains(column));
+    }
+    if columns.is_empty() && !ignored.is_empty() {
+        return Err(Error::message(format!(
+            "ignoring columns cannot remove every compared column from a table with {width} column(s)"
+        )));
     }
     Ok(columns)
 }
@@ -1546,6 +1583,113 @@ mod tests {
         let result = compare_delimited(left, right, &selected).unwrap();
         assert!(result.is_identical(), "{:?}", result.rows);
         assert_eq!(result.stats.equal, 2);
+    }
+
+    #[test]
+    fn ignore_columns_exclude_selected_data_and_header_differences() {
+        let left = "id,name,score\n1,Alice,90\n2,Bob,85\n";
+        let right = "id,label,score\n1,Alice,92\n2,Bobby,85\n";
+        let all = compare_delimited(left, right, &options()).unwrap();
+        assert_eq!(all.stats.changed, 2);
+        assert_eq!(all.changed_headers, vec![1]);
+        assert_eq!(all.rows[0].changed_columns, vec![2]);
+        assert_eq!(all.rows[1].changed_columns, vec![1]);
+
+        let score_ignored =
+            compare_delimited(left, right, &options().with_ignore_columns([2])).unwrap();
+        assert_eq!(score_ignored.stats.equal, 1);
+        assert_eq!(score_ignored.stats.changed, 1);
+        assert_eq!(score_ignored.rows[0].kind, RowKind::Equal);
+        assert_eq!(score_ignored.rows[1].changed_columns, vec![1]);
+        assert_eq!(score_ignored.changed_headers, vec![1]);
+
+        let name_ignored =
+            compare_delimited(left, right, &options().with_ignore_columns([1])).unwrap();
+        assert_eq!(name_ignored.stats.equal, 1);
+        assert_eq!(name_ignored.stats.changed, 1);
+        assert_eq!(name_ignored.rows[0].changed_columns, vec![2]);
+        assert_eq!(name_ignored.rows[1].kind, RowKind::Equal);
+        assert!(name_ignored.changed_headers.is_empty());
+    }
+
+    #[test]
+    fn ignore_columns_apply_after_compare_columns_and_header_alignment() {
+        let left = "id,qty,note\n1,2,old\n2,3,keep\n";
+        let right = "NOTE,qty,id\nchanged,2,1\nkeep,3,2\n";
+        let aligned = options()
+            .with_align_columns_by_name(true)
+            .with_ignore_columns([2, 2]);
+        assert!(
+            compare_delimited(left, right, &aligned)
+                .unwrap()
+                .is_identical()
+        );
+
+        let selected = options()
+            .with_compare_columns([0, 1, 2])
+            .with_ignore_columns([2]);
+        let left = "id,qty,note\n1,2,old\n";
+        let right = "id,qty,note\n1,2,new\n";
+        assert!(
+            !compare_delimited(left, right, &options())
+                .unwrap()
+                .is_identical()
+        );
+        let result = compare_delimited(left, right, &selected).unwrap();
+        assert!(result.is_identical(), "{:?}", result.rows);
+        assert!(result.changed_headers.is_empty());
+    }
+
+    #[test]
+    fn ignore_columns_validate_range_selection_and_remaining_columns() {
+        let left = "id,name,score\n1,Ada,90\n";
+        let right = "id,name,score\n1,Ada,92\n";
+        let out_of_range =
+            compare_delimited(left, right, &options().with_ignore_columns([3])).unwrap_err();
+        assert_eq!(
+            out_of_range.to_string(),
+            "ignore column index 3 is out of range for a table with 3 column(s)"
+        );
+
+        let outside_selection = compare_delimited(
+            left,
+            right,
+            &options()
+                .with_compare_columns([0, 1])
+                .with_ignore_columns([2]),
+        )
+        .unwrap_err();
+        assert_eq!(
+            outside_selection.to_string(),
+            "ignore column 2 is not in the compared columns"
+        );
+
+        for ignored in [
+            options().with_ignore_columns([0, 1, 2]),
+            options()
+                .with_compare_columns([0, 1])
+                .with_ignore_columns([0, 1]),
+        ] {
+            let all_ignored = compare_delimited(left, right, &ignored).unwrap_err();
+            assert_eq!(
+                all_ignored.to_string(),
+                "ignoring columns cannot remove every compared column from a table with 3 column(s)"
+            );
+        }
+
+        let tolerance_on_ignored = compare_delimited(
+            left,
+            right,
+            &options()
+                .with_ignore_columns([2])
+                .with_numeric_tolerance(0.1)
+                .with_numeric_tolerance_columns([2]),
+        )
+        .unwrap_err();
+        assert_eq!(
+            tolerance_on_ignored.to_string(),
+            "numeric tolerance column 2 is not in the compared columns"
+        );
     }
 
     #[test]
