@@ -6,6 +6,7 @@
 use cpui::{Bitmap, Color, FileDialog, Font, IconName, Painter, Rect, Scrollbar, Sizing, Ui};
 use fcompare_core::hex::HexRow;
 use fcompare_core::hex::{to_ascii, to_hex};
+use fcompare_core::image_compare::RawImage;
 use fcompare_core::version::{VersionDifference, VersionOrdering};
 use fcompare_core::{
     ConflictChoice, ImageComparison, Mp3Comparison, RowKind, TableComparison, VersionComparison,
@@ -612,6 +613,76 @@ fn image_panel(
         });
 }
 
+fn luminance_histogram(image: &RawImage) -> ([u64; 256], f64) {
+    let mut histogram = [0_u64; 256];
+    let mut luminance_sum = 0_u64;
+    for pixel in image.rgba.chunks_exact(4) {
+        let luminance = ((u32::from(pixel[0]) * 299
+            + u32::from(pixel[1]) * 587
+            + u32::from(pixel[2]) * 114
+            + 500)
+            / 1000) as usize;
+        histogram[luminance] += 1;
+        luminance_sum += luminance as u64;
+    }
+    let pixels = image.rgba.len() as u64 / 4;
+    let mean = if pixels == 0 {
+        0.0
+    } else {
+        luminance_sum as f64 / pixels as f64
+    };
+    (histogram, mean)
+}
+
+fn paint_luminance_histogram(painter: &mut Painter<'_>, histogram: &[u64; 256], pal: &Palette) {
+    let (width, height) = painter.size();
+    if width < 2.0 || height < 2.0 {
+        return;
+    }
+    painter.rect(Rect::new(0.0, 0.0, width, height), pal.surface_alt);
+    let peak = histogram.iter().copied().max().unwrap_or(0).max(1) as f32;
+    let bar_width = (width / 256.0).max(1.0);
+    let baseline = height - 1.0;
+    let usable = (height - 6.0).max(1.0);
+    for (index, count) in histogram.iter().enumerate() {
+        if *count == 0 {
+            continue;
+        }
+        let bar_height = ((*count as f32 / peak) * usable).max(1.0);
+        let x = (index as f32 * width / 256.0).min((width - bar_width).max(0.0));
+        painter.rect(
+            Rect::new(x, baseline - bar_height, bar_width, bar_height),
+            pal.accent,
+        );
+    }
+}
+
+fn histogram_panel(ui: &mut Ui<'_>, pal: &Palette, title: &str, histogram: &[u64; 256], mean: f64) {
+    ui.column()
+        .w_fill()
+        .p(10.0)
+        .gap(5.0)
+        .rounded(12.0)
+        .bg(pal.surface)
+        .border(1.0, pal.border)
+        .children(|ui| {
+            ui.row()
+                .w_fill()
+                .items_center()
+                .justify_between()
+                .children(|ui| {
+                    ui.text(title).font_semibold();
+                    ui.text(format!("平均亮度 {mean:.1}")).muted().text_sm();
+                });
+            ui.canvas(Sizing::FILL, 86.0)
+                .aria_label(format!("{title} 亮度直方图"))
+                .paint(|painter| paint_luminance_histogram(painter, histogram, pal));
+            ui.text("0 暗 → 255 亮 · 统计全部像素，不改变差异判定")
+                .muted()
+                .text_sm();
+        });
+}
+
 pub fn image_view(
     ui: &mut Ui<'_>,
     app: &mut FCompareApp,
@@ -847,6 +918,12 @@ pub fn image_view(
                 reset_pan,
                 pending_pan,
             );
+            let (left_histogram, left_mean) = luminance_histogram(&comp.left);
+            let (right_histogram, right_mean) = luminance_histogram(&comp.right);
+            ui.row().w_fill().gap(10.0).children(|ui| {
+                histogram_panel(ui, pal, "左侧亮度直方图", &left_histogram, left_mean);
+                histogram_panel(ui, pal, "右侧亮度直方图", &right_histogram, right_mean);
+            });
             ui.text("叠加图在本地根据两张图像生成，像素不会离开本机。")
                 .muted()
                 .text_sm();
@@ -2314,7 +2391,8 @@ pub fn merge_view(ui: &mut Ui<'_>, app: &mut FCompareApp, pal: &Palette) {
 
 #[cfg(test)]
 mod tests {
-    use super::cover_bitmap;
+    use super::{cover_bitmap, luminance_histogram};
+    use fcompare_core::image_compare::RawImage;
 
     #[test]
     fn cover_bitmap_decodes_supported_images_and_rejects_invalid_bytes() {
@@ -2330,5 +2408,15 @@ mod tests {
         assert_eq!(bitmap.size(), (2, 1));
         assert!(cover_bitmap(Some(b"not-an-image")).is_none());
         assert!(cover_bitmap(None).is_none());
+    }
+
+    #[test]
+    fn luminance_histogram_counts_pixels_and_mean_brightness() {
+        let image = RawImage::new(2, 1, vec![0, 0, 0, 255, 255, 255, 255, 255]);
+        let (histogram, mean) = luminance_histogram(&image);
+        assert_eq!(histogram[0], 1);
+        assert_eq!(histogram[255], 1);
+        assert_eq!(histogram.iter().sum::<u64>(), 2);
+        assert!((mean - 127.5).abs() < 0.001);
     }
 }
