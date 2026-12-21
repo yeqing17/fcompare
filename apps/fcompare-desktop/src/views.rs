@@ -641,7 +641,18 @@ pub fn input_card(ui: &mut Ui<'_>, app: &mut FCompareApp, pal: &Palette) {
                         changed |= ui
                             .checkbox(&mut app.session.table.parse_dates, "识别 ISO 日期时间")
                             .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut app.session.table.align_columns_by_name,
+                                "按表头名称对齐列",
+                            )
+                            .changed();
                     });
+                    if app.session.table.align_columns_by_name {
+                        ui.text("按表头名称对齐列：不区分大小写并忽略首尾空白，以左侧表头顺序为准；右侧多余列追加在后，左侧缺失的列按空值比较。")
+                            .text_sm()
+                            .muted();
+                    }
                     ui.row().w_fill().gap(10.0).items_end().children(|ui| {
                         ui.column().gap(4.0).children(|ui| {
                             ui.text("分隔符").text_sm().muted();

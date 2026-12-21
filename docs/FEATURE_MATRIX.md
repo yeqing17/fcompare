@@ -12,7 +12,7 @@ fcompare 已有 **8 个比较引擎（其中 ZIP 归档为只读比较并支持�
 | --- | --- | --- |
 | 文本对照（Text Compare） | ✅ | 逐行对齐、词级差异、忽略规则、上一处/下一处、过滤、报告、逐 hunk 预览写回、左右全文自由编辑、差异行单行编辑、写前自动安全快照与 Undo |
 | 文件夹对照（Folder Compare） | ✅ | 递归、隐藏文件、内容/快速判定、glob 包含/排除、时间容差、可选同内容重命名检测 |
-| 表格/数据对照（Table Compare） | ✅ | CSV/TSV/JSON/JSONL、XLSX（可选工作表）、分隔符、表头、键列、比较列、数值绝对/相对容差、按列容差、单元格明细 |
+| 表格/数据对照（Table Compare） | ✅ | CSV/TSV/JSON/JSONL、XLSX（可选工作表）、分隔符、表头、键列、比较列、按表头名称对齐列、数值绝对/相对容差、按列容差、单元格明细 |
 | 图片对照（Picture Compare） | ✅ | 逐像素容差、Alpha 开关、左右图 + 差异叠加图 |
 | 十六进制对照（Hex Compare） | ✅ | 字节对齐、十六进制 + ASCII、变更高亮、hunk 统计 |
 | MP3 对照 | ✅ | MPEG 帧头、ID3 标签字段级对照（Title/Artist/Album/Album artist/Track/Disc/Year/Genre/Composer + APIC/PIC 封面摘要、桌面内嵌封面预览与原始封面导出）、VBR 头、码率、帧数、时长对照 |
@@ -249,7 +249,7 @@ fcompare 已有 **8 个比较引擎（其中 ZIP 归档为只读比较并支持�
 2. **文本编辑与补丁**：逐 hunk 预览/写回（写前自动安全快照 + 同会话 Undo write）、左右全文自由编辑、三路合并逐冲突解决与合并结果手工编辑已完成；统一 diff 严格应用（核心约束校验 + 桌面自动选侧/完整预览/确认写回/原字节安全副本与 Undo，以及 CLI `patch` 的 stdout 预览、`--output`、`--force`、`--in-place` 安全副本，1 个 hunk 左右互换及拒绝场景均已验证）也已完成；CLI 三路合并 `merge` 已补齐（stdout 或 `--output`/`--force`，冲突退出码 1）；差异行单行编辑已完成（写后自动重算）；下一步是字内就地编辑与合并结果编辑后重算。跨重启的文本恢复点已完成（带 sidecar 元数据的文本备份可从 **Text restore points…** 选择性恢复，见验证表）。全文编辑当前限制：按编辑框换行写回整文件（不再保留原混合 EOL）；同一文本会话可多步撤销并可重做当前分支的文本写入，但切换工具、载入保存会话或重启后栈清空，之后可用 **Text restore points…** 恢复带元数据的备份，旧版无元数据的备份仍需手动取回。
 3. **规则系统与格式**：本地命名会话库已完成（可命名保存/覆盖并载回一整套比较模式、路径与选项）；下一步是规则模板、按文件类型配置语法高亮/忽略规则与重要性分级。
 4. **归档进阶 / 云 / 版本控制 / 注册表 / 剪贴板**：0.1.0 已完成只读 ZIP 归档比较（中央目录、路径、CRC32/大小、隐式目录、桌面/CLI/报告）以及单条目内容只读预览（文本 / Hex dump、64 KiB 上限、CRC 校验）、单条目导出（桌面 Extract + CLI `extract`，CRC 后写出，可强制覆盖但拒绝源归档）与整包安全导出（桌面 **Extract all left…/right…** + CLI `extract-all`，仅新/空目录、先校验条目路径并防 Zip Slip、逐条 CRC32 校验，可处理嵌套目录；失败条目不留半写文件，已写条目不回滚）；下一步是归档写入/同步、7z/RAR 等其他格式，以及云、版本控制、注册表、剪贴板等其他比较来源。
-5. **表格高级能力**：列映射、列掩码、数字容差、日期时间解析；XLSX 只读读取与单工作簿工作表选择（默认首张，可按名称或 1-based 位置选择）、JSON/JSONL 只读表格映射（列名排序并集、缺失/null 空单元格、嵌套值紧凑 JSON；`target\json-table-smoke` 桌面/CLI 实测）、数值单元格绝对容差并可按比较列选择启用范围（桌面/CLI 实测）已接入；已支持每列独立绝对/相对阈值覆盖、可选 ISO 日期时间按 UTC 比较与 XLSX 日期样式序列识别；仍未做跨工作簿多表同时对照、公式求值、`.xls`、SQL 数据源、JSON 语法树/数组结构差异与输出写回。
+5. **表格高级能力**：自动按表头名称对齐列、数字容差、日期时间解析；XLSX 只读读取与单工作簿工作表选择（默认首张，可按名称或 1-based 位置选择）、JSON/JSONL 只读表格映射（列名排序并集、缺失/null 空单元格、嵌套值紧凑 JSON；`target\json-table-smoke` 桌面/CLI 实测）、数值单元格绝对容差并可按比较列选择启用范围（桌面/CLI 实测）已接入；已支持每列独立绝对/相对阈值覆盖、可选 ISO 日期时间按 UTC 比较与 XLSX 日期样式序列识别；仍未做显式手动列映射、列掩码、跨工作簿多表同时对照、公式求值、`.xls`、SQL 数据源、JSON 语法树/数组结构差异与输出写回。
 6. **图片/MP3 高级能力**：图片缩放定位、基础元数据、EXIF 方向自动校正与亮度直方图已完成；ID3v2 非文本帧 / APIC 封面图（已解析首个 APIC/PIC 的元数据摘要并参与差异/报告，桌面端现已把原始封面字节解码为左右预览，并可通过“导出封面…”或 CLI `extract-cover` 导出原始图像字节；仍只显示/导出首个封面，其余非文本帧尚未解析）。
 7. **平台打包**：当前 Windows 验证；跨平台二进制、安装包、图标版本信息与代码签名尚未处理。
 8. **自动化 UI 测试**：使用 `cpui-test` 对所有视图增加布局/交互回归；补充高 DPI、大文件性能基准与无障碍完整度测试。
@@ -358,3 +358,5 @@ fcompare 0.1.0 已经是一个架构清晰、可运行的 **Beyond Compare 风�
 **2026-12-22 补记 — 桌面表格分隔符自动检测**：`TableCompareOptions` 默认分隔符改为 0，`compare_delimited` 用 `guess_pair_delimiter` 从两侧首条非空行自动选择逗号、制表符、分号或竖线；显式 `--delimiter`／桌面下拉仍可覆盖。桌面新会话默认显示“自动检测”；分号 CSV 夹具 `target\delimiter-auto-smoke` 得到 3 列、4 条记录、1 条修改。新增 2 项 core 测试，**225 项通过**（core 186 + CLI 28 + desktop 11）。截图 [table-auto-delimiter.png](screenshots/table-auto-delimiter.png)。
 
 **2026-12-22 补记 — 可离线筛选的 HTML 报告**：`Report::render_html` 现在为明细表输出 `data-status`、`id="report-details"`，并在有明细行时内嵌无外部依赖的 `Filter rows` 搜索框、`Differences only` 开关和 `N / M rows` 计数。搜索跨所有列且忽略大小写；仅差异模式将 `same`/`equal`/`identical`/`unchanged` 状态视为相同。真实 Edge 无头渲染确认脚本执行后显示 `3 / 3 rows`；Node DOM 夹具验证搜索 `part 1` → `1 / 3 rows`、搜索 `4` → `1 / 3 rows`、清空并仅差异 → `1 / 3 rows`、取消仅差异 → `3 / 3 rows`，且对应 `hidden` 状态正确。新增 1 项 core 测试，**226 项通过**（core 187 + CLI 28 + desktop 11），fmt/clippy 通过。截图 [html-report-filter.png](screenshots/html-report-filter.png)。
+
+**2026-12-22 补记 — 表格按表头名称对齐列**：`TableCompareOptions.align_columns_by_name`（serde 默认 false，builder `with_align_columns_by_name`）、CLI `--align-columns-by-name` 与桌面“按表头名称对齐列”已接入。开启后按左侧表头顺序重排右侧列再比较：表头匹配不区分大小写并忽略首尾空白；重名表头按出现顺序一一配对；左侧缺失列为空值参与比较，右侧多余列按原顺序追加；列名大小写/空白本身是否算差异仍由普通忽略选项决定；要求有表头，否则返回 `align columns by name requires a header row`。`target\header-align-smoke` 中左列 `id,name,score`、右列 `score,id,name`：未开启为 2 条修改，开启后 CLI exit 0 / 桌面“完全相同”；把右侧 score 改为 95 后仅该行差异（exit 1）。新增 3 项 core 与 1 项 CLI 测试，**230 项通过**（core 190 + CLI 29 + desktop 11）；fmt/clippy 通过；截图 [table-header-align.png](screenshots/table-header-align.png)。

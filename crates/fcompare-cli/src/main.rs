@@ -222,7 +222,7 @@ enum Command {
     name = "fcompare",
     version,
     about = "fcompare - featherweight compare toolbox",
-    long_about = "A fast, native compare toolbox: text, folders, ZIP archives, tables, images, hex, MP3 and versions.\n\nExit codes: 0 = identical, clean merge, or the patch/extraction succeeded; 1 = differences found or conflicts remain in a merge; 2 = error or invalid usage.\n\nText comparisons can write their unified diff to a file with --patch-out <PATH>.\nUse `fcompare merge <BASE> <LEFT> <RIGHT> [--output <PATH>]` for a three-way text merge.\nUse `fcompare patch <TARGET> <PATCH> [--output <PATH> | --in-place]` to preview or strictly apply a unified diff.\nUse `fcompare extract <ARCHIVE> <ENTRY> <OUTPUT> [--force]` to save one verified ZIP entry.\nUse `fcompare extract-all <ARCHIVE> <OUTPUT_DIR>` to extract every file entry into a new or empty folder.\nUse `fcompare extract-cover <MP3> <OUTPUT> [--force]` to save the first embedded ID3 cover as its original image bytes.\nUse `fcompare sync <LEFT_DIR> <RIGHT_DIR> [--direction left-to-right|right-to-left|both-ways] [--apply]` to preview or safely apply a folder sync.\nUse `fcompare backups [--backup-dir <DIR>]` and `fcompare restore <GROUP_OR_SNAPSHOT> [--backup-dir <DIR>] [--apply]` to list and restore saved sync snapshots.\nUse `fcompare text-backups [--backup-dir <DIR>]` and `fcompare text-restore <INDEX_OR_BACKUP_NAME> [--backup-dir <DIR>] [--apply]` to list and restore saved text safety copies.\nFolder comparisons can label byte-identical one-sided files as renamed with --detect-renames. Repeatable --include and --exclude globs filter folder and sync file entries.\nTable mode also compares JSON arrays of objects, JSON Lines, and XLSX worksheets (first sheet by default; use --xlsx-sheet to select another; read-only). Numeric table cells can ignore differences within --numeric-tolerance, optionally limited to --numeric-tolerance-columns; add --relative-numeric-tolerance for scale-relative comparison. --numeric-tolerance-overrides COLUMN=TOLERANCE,... gives individual columns their own absolute threshold; --relative-numeric-tolerance-overrides COLUMN=TOLERANCE,... sets per-column relative thresholds. When a numeric tolerance is active, grouped thousands (1,234.50) and trailing percentages (12.5%) are understood.\nUse --parse-dates to compare ISO-8601-like date/time table cells by UTC instant; when dates are parsed, numeric tolerances apply to the difference in seconds.",
+    long_about = "A fast, native compare toolbox: text, folders, ZIP archives, tables, images, hex, MP3 and versions.\n\nExit codes: 0 = identical, clean merge, or the patch/extraction succeeded; 1 = differences found or conflicts remain in a merge; 2 = error or invalid usage.\n\nText comparisons can write their unified diff to a file with --patch-out <PATH>.\nUse `fcompare merge <BASE> <LEFT> <RIGHT> [--output <PATH>]` for a three-way text merge.\nUse `fcompare patch <TARGET> <PATCH> [--output <PATH> | --in-place]` to preview or strictly apply a unified diff.\nUse `fcompare extract <ARCHIVE> <ENTRY> <OUTPUT> [--force]` to save one verified ZIP entry.\nUse `fcompare extract-all <ARCHIVE> <OUTPUT_DIR>` to extract every file entry into a new or empty folder.\nUse `fcompare extract-cover <MP3> <OUTPUT> [--force]` to save the first embedded ID3 cover as its original image bytes.\nUse `fcompare sync <LEFT_DIR> <RIGHT_DIR> [--direction left-to-right|right-to-left|both-ways] [--apply]` to preview or safely apply a folder sync.\nUse `fcompare backups [--backup-dir <DIR>]` and `fcompare restore <GROUP_OR_SNAPSHOT> [--backup-dir <DIR>] [--apply]` to list and restore saved sync snapshots.\nUse `fcompare text-backups [--backup-dir <DIR>]` and `fcompare text-restore <INDEX_OR_BACKUP_NAME> [--backup-dir <DIR>] [--apply]` to list and restore saved text safety copies.\nFolder comparisons can label byte-identical one-sided files as renamed with --detect-renames. Repeatable --include and --exclude globs filter folder and sync file entries.\nTable mode also compares JSON arrays of objects, JSON Lines, and XLSX worksheets (first sheet by default; use --xlsx-sheet to select another; read-only). Numeric table cells can ignore differences within --numeric-tolerance, optionally limited to --numeric-tolerance-columns; add --relative-numeric-tolerance for scale-relative comparison. --numeric-tolerance-overrides COLUMN=TOLERANCE,... gives individual columns their own absolute threshold; --relative-numeric-tolerance-overrides COLUMN=TOLERANCE,... sets per-column relative thresholds. When a numeric tolerance is active, grouped thousands (1,234.50) and trailing percentages (12.5%) are understood.\nUse --parse-dates to compare ISO-8601-like date/time table cells by UTC instant; when dates are parsed, numeric tolerances apply to the difference in seconds.\nUse --align-columns-by-name to align right-hand table columns to the left header order; unmatched right columns are appended and missing columns compare as empty.",
     arg_required_else_help = true
 )]
 struct Cli {
@@ -283,6 +283,9 @@ struct Cli {
     /// Table: zero-based columns to compare, comma separated; every column when omitted
     #[arg(long)]
     compare_columns: Option<String>,
+    /// Table: align columns by header name (case-insensitive, trimmed) in left-to-right order; requires headers
+    #[arg(long)]
+    align_columns_by_name: bool,
     /// Table: ignore differences between numeric cells within this absolute tolerance (0 = exact)
     #[arg(long, default_value_t = 0.0, value_name = "VALUE")]
     numeric_tolerance: f64,
@@ -688,6 +691,7 @@ fn run(cli: &Cli) -> Result<Outcome> {
                     Some(spec) => parse_columns(spec, "--compare-columns")?,
                     None => Vec::new(),
                 },
+                align_columns_by_name: cli.align_columns_by_name,
                 ignore_empty_rows: !cli.keep_empty_rows,
                 numeric_tolerance: cli.numeric_tolerance,
                 relative_numeric_tolerance: cli.relative_numeric_tolerance,
@@ -1956,6 +1960,20 @@ mod tests {
         ])
         .expect("parse-dates should parse");
         assert!(cli.parse_dates);
+    }
+
+    #[test]
+    fn align_columns_by_name_table_flag_parses() {
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "table",
+            "--align-columns-by-name",
+            "left.csv",
+            "right.csv",
+        ])
+        .expect("align-columns-by-name should parse");
+        assert!(cli.align_columns_by_name);
     }
 
     #[test]

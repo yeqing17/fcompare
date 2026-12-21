@@ -29,6 +29,10 @@ pub struct TableCompareOptions {
     pub key_columns: Vec<usize>,
     /// Columns to compare; empty means every column.
     pub compare_columns: Vec<usize>,
+    /// Match columns by header name instead of position. Requires a header row.
+    /// The left header order is authoritative; unmatched right columns are appended.
+    #[serde(default)]
+    pub align_columns_by_name: bool,
     /// Skip rows where every cell is empty.
     pub ignore_empty_rows: bool,
     /// Absolute tolerance when both compared cells are finite numbers.
@@ -75,6 +79,7 @@ impl Default for TableCompareOptions {
             ignore_whitespace: false,
             key_columns: Vec::new(),
             compare_columns: Vec::new(),
+            align_columns_by_name: false,
             ignore_empty_rows: true,
             numeric_tolerance: 0.0,
             relative_numeric_tolerance: 0.0,
@@ -110,6 +115,11 @@ impl TableCompareOptions {
 
     pub fn with_compare_columns(mut self, columns: impl IntoIterator<Item = usize>) -> Self {
         self.compare_columns = columns.into_iter().collect();
+        self
+    }
+
+    pub fn with_align_columns_by_name(mut self, value: bool) -> Self {
+        self.align_columns_by_name = value;
         self
     }
 
@@ -826,7 +836,15 @@ pub fn compare_delimited(
         options.delimiter
     };
     let left_records = read_records(left_text, delimiter)?;
-    let right_records = read_records(right_text, delimiter)?;
+    let mut right_records = read_records(right_text, delimiter)?;
+    if options.align_columns_by_name {
+        if !options.has_header {
+            return Err(Error::message(
+                "align columns by name requires a header row",
+            ));
+        }
+        align_right_records_by_header(&left_records, &mut right_records);
+    }
     let left_header = padded_header(
         &left_records,
         options.has_header,
@@ -1130,6 +1148,54 @@ pub fn compare_delimited(
         left_record_count: left_records.len(),
         right_record_count: right_records.len(),
     })
+}
+
+/// Reorder the right-hand columns into the left header order. Header matching
+/// ignores surrounding whitespace and letter case. Repeated names are paired
+/// in occurrence order; unmatched right columns are appended in source order.
+fn align_right_records_by_header(left_records: &[Vec<String>], right_records: &mut [Vec<String>]) {
+    let left_header = left_records.first().map(Vec::as_slice).unwrap_or(&[]);
+    let right_header = right_records.first().cloned().unwrap_or_default();
+    let right_width = right_records.iter().map(Vec::len).max().unwrap_or(0);
+    let mut used = vec![false; right_width];
+    let mut order: Vec<Option<usize>> = Vec::with_capacity(right_width);
+    for name in left_header {
+        let key = column_name_key(name);
+        if key.is_empty() {
+            order.push(None);
+            continue;
+        }
+        let found = (0..right_width).find(|&column| {
+            !used[column]
+                && column_name_key(right_header.get(column).map_or("", String::as_str)) == key
+        });
+        match found {
+            Some(column) => {
+                used[column] = true;
+                order.push(Some(column));
+            }
+            None => order.push(None),
+        }
+    }
+    for (column, already_used) in used.iter().enumerate() {
+        if !already_used {
+            order.push(Some(column));
+        }
+    }
+    for record in right_records.iter_mut() {
+        let original = record.clone();
+        let mut aligned = vec![String::new(); order.len()];
+        for (target, source) in order.iter().enumerate() {
+            if let Some(value) = source.and_then(|column| original.get(column)) {
+                aligned[target] = value.clone();
+            }
+        }
+        *record = aligned;
+    }
+}
+
+fn column_name_key(name: &str) -> String {
+    name.trim().to_lowercase()
 }
 
 /// Reads two table files and compares them.
@@ -1943,5 +2009,79 @@ mod tests {
         assert_eq!(within_one_second.stats.changed, 1);
         assert_eq!(within_one_second.rows[0].kind, RowKind::Equal);
         assert_eq!(within_one_second.rows[1].changed_columns, vec![1]);
+    }
+
+    #[test]
+    fn align_columns_by_name_uses_left_order_and_matches_data() {
+        let left = "id,name,score\n1,Ada,90\n2,Linus,88\n";
+        let right = "id,score,name\n1,90,Ada\n2,88,Linus\n";
+        let positional = compare_delimited(left, right, &options()).unwrap();
+        assert_eq!(positional.stats.changed, 2);
+        assert!(!positional.is_identical());
+
+        let aligned =
+            compare_delimited(left, right, &options().with_align_columns_by_name(true)).unwrap();
+        assert!(aligned.is_identical(), "{:?}", aligned.rows);
+        assert_eq!(aligned.columns, vec!["id", "name", "score"]);
+        assert!(aligned.changed_headers.is_empty());
+        assert_eq!(aligned.stats.equal, 2);
+        assert_eq!(aligned.rows[0].right, vec!["1", "Ada", "90"]);
+
+        let edited = "id,score,name\n1,90,Ada\n2,88,LINUS\n";
+        let changed =
+            compare_delimited(left, edited, &options().with_align_columns_by_name(true)).unwrap();
+        assert_eq!(changed.stats.changed, 1);
+        assert_eq!(changed.rows[1].kind, RowKind::Changed);
+        assert_eq!(changed.rows[1].changed_columns, vec![1]);
+        assert_eq!(changed.rows[1].right_cell(1), "LINUS");
+    }
+
+    #[test]
+    fn align_columns_by_name_appends_extra_columns_and_blanks_missing_ones() {
+        let left = "id,name,legacy\n1,Ada,x\n";
+        let right = "id,name,note,score\n1,Ada,hello,10\n";
+        let aligned =
+            compare_delimited(left, right, &options().with_align_columns_by_name(true)).unwrap();
+        assert_eq!(
+            aligned.columns,
+            vec!["id", "name", "legacy", "note", "score"]
+        );
+        assert_eq!(aligned.stats.changed, 1);
+        assert_eq!(aligned.rows[0].changed_columns, vec![2, 3, 4]);
+        assert_eq!(aligned.rows[0].right, vec!["1", "Ada", "", "hello", "10"]);
+    }
+
+    #[test]
+    fn align_columns_by_name_pairs_repeated_names_and_requires_headers() {
+        let left = "name,name,id\nAda,Admin,1\n";
+        let right = "Name,ID,name\nAda,1,Admin\n";
+        let with_options = TableCompareOptions {
+            ignore_case: true,
+            ..options()
+        };
+        // Header matching always ignores case, while header equality follows the
+        // ordinary ignore-case setting. The data values here are already exact.
+        let aligned =
+            compare_delimited(left, right, &with_options.with_align_columns_by_name(true)).unwrap();
+        assert!(aligned.is_identical(), "{:?}", aligned.rows);
+        assert_eq!(aligned.columns, vec!["name", "name", "id"]);
+
+        let no_header_error = compare_delimited(
+            "1,Ada\n",
+            "1,Ada\n",
+            &options()
+                .with_header(false)
+                .with_align_columns_by_name(true),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(no_header_error.contains("requires a header row"));
+
+        // Case-only header differences are still reported unless ignore-case is on.
+        let case_diff =
+            compare_delimited(left, right, &options().with_align_columns_by_name(true)).unwrap();
+        assert_eq!(case_diff.rows[0].kind, RowKind::Equal);
+        assert_eq!(case_diff.changed_headers, vec![0, 2]);
+        assert!(!case_diff.is_identical());
     }
 }
