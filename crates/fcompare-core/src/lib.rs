@@ -74,7 +74,7 @@ pub use sync::{
 };
 pub use table::{
     TableCompareOptions, TableComparison, compare_delimited, compare_table_files, guess_delimiter,
-    table_row_tsv,
+    guess_pair_delimiter, table_row_tsv,
 };
 pub use text::{
     ChangeHunk, DiffStats, RowKind, Segment, TEXT_BACKUP_METADATA_SUFFIX, TextBackupRecord,

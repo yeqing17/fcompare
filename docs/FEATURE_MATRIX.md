@@ -93,7 +93,7 @@ fcompare 已有 **8 个比较引擎（其中 ZIP 归档为只读比较并支持�
 
 | 功能 | 状态 | 备注 |
 | --- | --- | --- |
-| 自动识别逗号/制表符/分号/竖线 | ✅ | 也支持桌面下拉或 CLI `--delimiter`，CLI 接受 `tab`/`\t` |
+| 自动识别逗号/制表符/分号/竖线 | ✅ | core `guess_pair_delimiter` 汇总左右首条非空行的分隔符计数；桌面分隔符默认“自动检测”（值 0）、CLI 默认 auto，CLI 也接受 `tab`/`\t`；显式选择仍覆盖自动检测。截图 [table-auto-delimiter.png](screenshots/table-auto-delimiter.png) |
 | 首行作表头 | ✅ | `has_header`；CLI `--no-header` |
 | 按行序对齐（无键） | ✅ | |
 | 指定键列对齐（复合键） | ✅ | 桌面 1-based 输入 `1, 3`；CLI 0-based `--key-columns 0,2` |
@@ -354,3 +354,5 @@ fcompare 0.1.0 已经是一个架构清晰、可运行的 **Beyond Compare 风�
 **2026-12-21 补记 — 表格 ISO 日期时间解析**：`TableCompareOptions.parse_dates`（默认关闭，`with_parse_dates(true)`）、CLI `--parse-dates`、桌面“识别 ISO 日期时间”开启后，比较单元格会解析 `YYYY-MM-DD`、`YYYY-MM-DD[Tt ]HH:MM[:SS][.fraction]`，时区 `Z` 或 `±HH:MM`/`±HHMM`，按 UTC 瞬间比较（无时区按 UTC）；月份、闰年、日、时分秒及偏移均校验。精确模式按时刻相等；启用数值容差时以秒差比较（`|Δ秒| <= 绝对容差`，或 `<= 相对容差 × max(|epoch 秒|)`），非法/非日期单元格仍按原规则。`target\table-dates-smoke` 实测：默认 5 changed；`--parse-dates` 2 changed（非法 2 月 30 日、相差 1 秒）；再加 `--numeric-tolerance 1` 仅 1 changed。桌面勾选“识别 ISO 日期时间”后同一夹具从 5 条修改降为 2 条修改（3 条相同），截图 [table-parse-dates.png](screenshots/table-parse-dates.png)。核心新增 `parse_dates_compares_equivalent_iso_instants_and_uses_seconds_for_tolerance`（含无键/键控路径），CLI 新增 `parse_dates_table_flag_parses`，**221 项通过**（core 182 + CLI 28 + desktop 11），fmt/clippy 通过。
 
 **2026-12-22 补记 — XLSX 日期样式序列**：开启“识别 ISO 日期时间” / `--parse-dates` 时，`.xlsx` 读取器读取 `xl/styles.xml` 的 `cellXfs` / `numFmt`，识别内置与自定义日期样式并将日期时间序列号（含 1900 闰年兼容与 1904 工作簿）转换为 ISO UTC，再进入既有日期比较；非日期数字样式保持原文，关闭选项时仍显示原始序列号。`target\xlsx-date-style-smoke` 的日期样式序列 `45293.127835648148` 识别为 `2024-01-02T03:04:05Z`，默认 exit 1，`--parse-dates` 后 IDENTICAL。新增 2 项 core 测试，**223 项通过**（core 184 + CLI 28 + desktop 11），fmt/clippy 通过。截图 [xlsx-date-styles.png](screenshots/xlsx-date-styles.png)。
+
+**2026-12-22 补记 — 桌面表格分隔符自动检测**：`TableCompareOptions` 默认分隔符改为 0，`compare_delimited` 用 `guess_pair_delimiter` 从两侧首条非空行自动选择逗号、制表符、分号或竖线；显式 `--delimiter`／桌面下拉仍可覆盖。桌面新会话默认显示“自动检测”；分号 CSV 夹具 `target\delimiter-auto-smoke` 得到 3 列、4 条记录、1 条修改。新增 2 项 core 测试，**225 项通过**（core 186 + CLI 28 + desktop 11）。截图 [table-auto-delimiter.png](screenshots/table-auto-delimiter.png)。

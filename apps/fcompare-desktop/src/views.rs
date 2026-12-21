@@ -645,7 +645,8 @@ pub fn input_card(ui: &mut Ui<'_>, app: &mut FCompareApp, pal: &Palette) {
                     ui.row().w_fill().gap(10.0).items_end().children(|ui| {
                         ui.column().gap(4.0).children(|ui| {
                             ui.text("分隔符").text_sm().muted();
-                            const DELIMITERS: [(u8, &str); 4] = [
+                            const DELIMITERS: [(u8, &str); 5] = [
+                                (0, "自动检测"),
                                 (b',', "逗号 (,)"),
                                 (b'\t', "制表符"),
                                 (b';', "分号 (;)"),

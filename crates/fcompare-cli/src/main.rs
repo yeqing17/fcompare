@@ -7,8 +7,8 @@ use fcompare_core::{
     CompareMode, Error, FolderOptions, ImageCompareOptions, Report, ReportFormat, Result,
     TableCompareOptions, TextCompareOptions, TextEncodingChoice, VersionScheme, compare_archives,
     compare_folders, compare_images, compare_mp3, compare_table_files, compare_text_with,
-    compare_versions, hex, is_json_table_path, is_xlsx_path, merge, read_text,
-    read_text_with_encoding, report_from_archive, report_from_folder, report_from_image,
+    compare_versions, guess_pair_delimiter, hex, is_json_table_path, is_xlsx_path, merge,
+    read_text, read_text_with_encoding, report_from_archive, report_from_folder, report_from_image,
     report_from_mp3, report_from_table, report_from_text, report_from_version, unified_diff,
     validate_ignore_line_regexes, write_report,
 };
@@ -512,23 +512,6 @@ fn parse_delimiter(value: &str) -> Result<u8> {
         }
     };
     Ok(delimiter)
-}
-
-fn guess_pair_delimiter(left: &str, right: &str) -> u8 {
-    let mut best = b',';
-    let mut best_count = 0_usize;
-    for candidate in [b',', b'\t', b';', b'|'] {
-        let count = [left, right]
-            .iter()
-            .filter_map(|text| text.lines().find(|line| !line.trim().is_empty()))
-            .map(|line| line.bytes().filter(|&byte| byte == candidate).count())
-            .sum::<usize>();
-        if count > best_count {
-            best_count = count;
-            best = candidate;
-        }
-    }
-    best
 }
 
 fn parse_report_format(cli: &Cli) -> Result<Option<ReportFormat>> {

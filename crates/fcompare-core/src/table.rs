@@ -16,7 +16,8 @@ use crate::text::{ChangeHunk, DiffStats, RowKind};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TableCompareOptions {
-    /// Field delimiter byte, e.g. `b','` or `b'\t'`.
+    /// Field delimiter byte, e.g. `b','` or `b'\t'`. Zero auto-detects from
+    /// the first non-empty lines of both inputs.
     pub delimiter: u8,
     /// Treat the first record as column names and do not diff it as a data row.
     pub has_header: bool,
@@ -68,7 +69,7 @@ pub struct TableCompareOptions {
 impl Default for TableCompareOptions {
     fn default() -> Self {
         Self {
-            delimiter: b',',
+            delimiter: 0,
             has_header: true,
             ignore_case: false,
             ignore_whitespace: false,
@@ -267,6 +268,27 @@ pub fn guess_delimiter(text: &str) -> u8 {
     let mut best_count = 0_usize;
     for candidate in candidates {
         let count = line.bytes().filter(|&byte| byte == candidate).count();
+        if count > best_count {
+            best_count = count;
+            best = candidate;
+        }
+    }
+    best
+}
+
+/// Guesses a shared delimiter from the first non-empty lines of both inputs.
+///
+/// Summing the two samples keeps auto-detection symmetric and lets a short or
+/// header-only side borrow evidence from its partner.
+pub fn guess_pair_delimiter(left: &str, right: &str) -> u8 {
+    let mut best = b',';
+    let mut best_count = 0_usize;
+    for candidate in [b',', b'\t', b';', b'|'] {
+        let count = [left, right]
+            .iter()
+            .filter_map(|text| text.lines().find(|line| !line.trim().is_empty()))
+            .map(|line| line.bytes().filter(|&byte| byte == candidate).count())
+            .sum::<usize>();
         if count > best_count {
             best_count = count;
             best = candidate;
@@ -798,8 +820,13 @@ pub fn compare_delimited(
             "relative numeric tolerance must be a finite non-negative number",
         ));
     }
-    let left_records = read_records(left_text, options.delimiter)?;
-    let right_records = read_records(right_text, options.delimiter)?;
+    let delimiter = if options.delimiter == 0 {
+        guess_pair_delimiter(left_text, right_text)
+    } else {
+        options.delimiter
+    };
+    let left_records = read_records(left_text, delimiter)?;
+    let right_records = read_records(right_text, delimiter)?;
     let left_header = padded_header(
         &left_records,
         options.has_header,
@@ -823,6 +850,9 @@ pub fn compare_delimited(
     let relative_tolerance_overrides =
         relative_numeric_tolerance_overrides(width, options, &compare_columns)?;
     let mut options = options.clone();
+    if options.delimiter == 0 {
+        options.delimiter = delimiter;
+    }
     options.numeric_tolerance_columns = tolerance_columns;
     options.numeric_tolerance_overrides = tolerance_overrides;
     options.relative_numeric_tolerance_overrides = relative_tolerance_overrides;
@@ -1256,6 +1286,45 @@ mod tests {
         assert_eq!(guess_delimiter("a\tb\tc\n1\t2\t3\n"), b'\t');
         assert_eq!(guess_delimiter("a;b;c\n1;2;3\n"), b';');
         assert_eq!(guess_delimiter("plain"), b',');
+    }
+
+    #[test]
+    fn default_options_auto_detect_semicolon_and_tab_delimited_tables() {
+        let semicolon_left = "id;name;score\n1;Ada;90\n2;Grace;85\n";
+        let semicolon_right = "id;name;score\n1;Ada;90\n2;Grace;88\n";
+        let result = compare_delimited(semicolon_left, semicolon_right, &options()).unwrap();
+        assert_eq!(result.options.delimiter, b';');
+        assert_eq!(result.columns, vec!["id", "name", "score"]);
+        assert_eq!(result.stats.changed, 1);
+        assert_eq!(result.rows[1].changed_columns, vec![2]);
+
+        let tab_left = "id\tname\n1\tAda\n";
+        let tab_right = "id\tname\n1\tAda\n";
+        let result = compare_delimited(tab_left, tab_right, &options()).unwrap();
+        assert_eq!(result.options.delimiter, b'\t');
+        assert_eq!(result.columns, vec!["id", "name"]);
+        assert!(result.is_identical());
+    }
+
+    #[test]
+    fn explicit_delimiter_overrides_auto_detection() {
+        let left = "id;name\n1;Ada\n";
+        let right = "id;name\n1;Ada\n";
+        let explicit = TableCompareOptions::default().with_delimiter(b';');
+        let result = compare_delimited(left, right, &explicit).unwrap();
+        assert_eq!(result.options.delimiter, b';');
+        assert_eq!(result.columns, vec!["id", "name"]);
+        assert!(result.is_identical());
+
+        let forced_comma = TableCompareOptions::default().with_delimiter(b',');
+        let result = compare_delimited(left, "id;name\n1;Bob\n", &forced_comma).unwrap();
+        assert_eq!(result.columns, vec!["id;name"]);
+        assert_eq!(result.stats.changed, 1);
+
+        assert_eq!(
+            guess_pair_delimiter("id|name\n1|Ada\n", "id|name\n1|Ada\n"),
+            b'|'
+        );
     }
 
     #[test]
