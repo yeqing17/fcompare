@@ -129,6 +129,15 @@ pub fn parse_image_radius_input(value: &str) -> Option<u32> {
         .filter(|radius| *radius <= fcompare_core::MAX_OFFSET_SEARCH_RADIUS)
 }
 
+/// Formats stored 0-based alignment anchors as a 1-based `L:R` list for editing.
+pub fn format_alignment_anchors_input(anchors: &[(usize, usize)]) -> String {
+    anchors
+        .iter()
+        .map(|(l, r)| format!("{}:{}", l + 1, r + 1))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Bitmaps decoded from the first embedded ID3 cover on each side. They are
 /// rebuilt lazily against the comparison generation, just like image previews.
 #[derive(Default)]
@@ -578,6 +587,7 @@ pub struct FCompareApp {
     pub merge: MergeState,
     pub report: ReportState,
     pub image: ImageCache,
+    pub text_anchor_input: String,
     pub mp3_cover: Mp3CoverCache,
     pub sync: SyncState,
     pub sync_history: SyncHistoryState,
@@ -605,6 +615,7 @@ pub struct FCompareApp {
 impl FCompareApp {
     pub fn new() -> Self {
         let session = config::load_session();
+        let text_anchor_input = format_alignment_anchors_input(&session.text.alignment_anchors);
         let theme = config::load_theme();
         let recent = config::load_recent();
         let saved_library = config::load_saved_sessions();
@@ -647,6 +658,7 @@ impl FCompareApp {
             merge: MergeState::default(),
             report: ReportState::default(),
             image: ImageCache::default(),
+            text_anchor_input,
             mp3_cover: Mp3CoverCache::default(),
             sync: SyncState::default(),
             sync_history: SyncHistoryState::default(),
@@ -810,6 +822,11 @@ impl FCompareApp {
                     read_text_with_encoding(&left, encoding).map_err(|e| e.to_string())?;
                 let right_text =
                     read_text_with_encoding(&right, encoding).map_err(|e| e.to_string())?;
+                fcompare_core::validate_alignment_anchors(
+                    &left_text,
+                    &right_text,
+                    &self.session.text,
+                )?;
                 let comparison =
                     fcompare_core::compare_text_with(&left_text, &right_text, &self.session.text);
                 Ok(Results::Text(comparison))
@@ -3593,6 +3610,8 @@ impl FCompareApp {
         self.tool = Tool::Compare;
         self.session = saved.session;
         self.sync_image_offset_drafts();
+        self.text_anchor_input =
+            format_alignment_anchors_input(&self.session.text.alignment_anchors);
         self.left_path = self
             .session
             .left
@@ -4503,6 +4522,19 @@ pub(crate) fn version_ranking_tsv(ranking: &VersionRanking, descending: bool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alignment_anchor_draft_formats_one_based_and_validates_pairs() {
+        let pairs = vec![(0_usize, 4_usize), (11, 13)];
+        let formatted = format_alignment_anchors_input(&pairs);
+        assert_eq!(formatted, "1:5, 12:14");
+        assert_eq!(
+            fcompare_core::parse_alignment_anchors(&formatted).unwrap(),
+            pairs
+        );
+        assert!(fcompare_core::parse_alignment_anchors("5:0").is_err());
+        assert!(fcompare_core::parse_alignment_anchors("5").is_err());
+    }
 
     #[test]
     fn image_offset_and_radius_inputs_validate_bounds_and_empty_values() {

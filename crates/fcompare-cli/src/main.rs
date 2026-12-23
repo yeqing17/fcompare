@@ -268,6 +268,9 @@ struct Cli {
     /// Ignore lines matching a regular expression (text, repeatable), e.g. "^\d{4}-\d{2}-\d{2}"
     #[arg(long = "ignore-line-regex", value_name = "REGEX")]
     ignore_line_regexes: Vec<String>,
+    /// Force-align 1-based LEFT:RIGHT line pairs (text only; repeatable or comma-separated), e.g. "12:15"
+    #[arg(long = "align-anchor", value_name = "LEFT:RIGHT")]
+    align_anchors: Vec<String>,
     /// Text/folder: encoding for both inputs (auto, utf-8, utf-16le, utf-16be, gb18030, big5, shift-jis, euc-kr, windows-1252)
     #[arg(long, value_name = "ENCODING")]
     text_encoding: Option<String>,
@@ -598,6 +601,8 @@ fn text_options(cli: &Cli) -> TextCompareOptions {
         ignore_blank_lines: cli.ignore_blank_lines,
         ignore_line_patterns: cli.ignore_line_patterns.clone(),
         ignore_line_regexes: cli.ignore_line_regexes.clone(),
+        alignment_anchors: fcompare_core::parse_alignment_anchors(&cli.align_anchors.join(","))
+            .unwrap_or_default(),
         ..TextCompareOptions::default()
     }
 }
@@ -675,6 +680,11 @@ fn run(cli: &Cli) -> Result<Outcome> {
             "--text-encoding is only valid for text and folder comparisons".to_owned(),
         ));
     }
+    if !cli.align_anchors.is_empty() && mode != CompareMode::Text {
+        return Err(Error::Message(
+            "--align-anchor is only valid for text comparisons".to_owned(),
+        ));
+    }
     let left_path = Path::new(left);
     let right_path = Path::new(right);
 
@@ -683,7 +693,13 @@ fn run(cli: &Cli) -> Result<Outcome> {
             let encoding = parse_text_encoding(cli.text_encoding.as_deref().unwrap_or("auto"))?;
             let left_text = read_text_with_encoding(left_path, encoding)?;
             let right_text = read_text_with_encoding(right_path, encoding)?;
-            let options = text_options(cli).with_encoding(encoding);
+            let anchors = fcompare_core::parse_alignment_anchors(&cli.align_anchors.join(","))
+                .map_err(Error::Message)?;
+            let options = text_options(cli)
+                .with_encoding(encoding)
+                .with_alignment_anchors(anchors);
+            fcompare_core::validate_alignment_anchors(&left_text, &right_text, &options)
+                .map_err(Error::Message)?;
             let comparison = compare_text_with(&left_text, &right_text, &options);
             let report = report_from_text(left, right, &comparison);
             let diff = unified_diff(&left_text, &right_text, left, right, cli.context);
@@ -3047,6 +3063,27 @@ mod tests {
         );
         let error = validate_ignore_line_regexes(&["(".to_owned()]).unwrap_err();
         assert!(error.contains("invalid ignore line regex"), "{error}");
+    }
+
+    #[test]
+    fn align_anchor_flag_parses_repeated_and_comma_separated_values() {
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "text",
+            "--align-anchor",
+            "10:12",
+            "--align-anchor",
+            "25:30,40:45",
+            "left.txt",
+            "right.txt",
+        ])
+        .expect("align-anchor should be repeatable");
+        assert_eq!(cli.align_anchors.len(), 2);
+        assert_eq!(
+            text_options(&cli).alignment_anchors,
+            vec![(9, 11), (24, 29), (39, 44)]
+        );
     }
 
     #[test]

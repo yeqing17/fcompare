@@ -546,6 +546,38 @@ pub fn input_card(ui: &mut Ui<'_>, app: &mut FCompareApp, pal: &Palette) {
                             changed = true;
                         }
                     });
+                    ui.column().w_fill().gap(4.0).children(|ui| {
+                        ui.text("手动对齐锚点（左行:右行，逗号/空格分隔，行号从 1 起）")
+                            .text_sm()
+                            .muted();
+                        if ui
+                            .text_input(&mut app.text_anchor_input)
+                            .placeholder("例如 12:15, 40:44")
+                            .w_fill()
+                            .changed()
+                            && let Ok(anchors) =
+                                fcompare_core::parse_alignment_anchors(&app.text_anchor_input)
+                            && app.session.text.alignment_anchors != anchors
+                        {
+                            app.session.text.alignment_anchors = anchors;
+                            changed = true;
+                        }
+                        let anchors_invalid = fcompare_core::parse_alignment_anchors(
+                            &app.text_anchor_input,
+                        )
+                        .is_err();
+                        if anchors_invalid {
+                            ui.text("锚点格式应为正整数 左行:右行；上次合法锚点仍在生效。")
+                                .text_sm()
+                                .text_color(pal.amber);
+                        } else if !app.session.text.alignment_anchors.is_empty() {
+                            ui.text(
+                                "每个锚点行强制与对应侧行对齐（文本不同则记为修改行），锚点之间独立 diff。",
+                            )
+                            .text_sm()
+                            .muted();
+                        }
+                    });
                 }
                 CompareMode::Folder => {
                     ui.flow().w_fill().gap(14.0).children(|ui| {

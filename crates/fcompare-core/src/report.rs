@@ -369,6 +369,12 @@ pub fn report_from_text(
     report.push_stat("Left-only lines", comparison.stats.deleted.to_string());
     report.push_stat("Right-only lines", comparison.stats.inserted.to_string());
     report.push_stat("Difference regions", comparison.hunks.len().to_string());
+    if !comparison.options.alignment_anchors.is_empty() {
+        report.push_stat(
+            "Manual alignment anchors",
+            comparison.options.alignment_anchors.len().to_string(),
+        );
+    }
     if comparison.stats.ignored_left_pattern_lines > 0
         || comparison.stats.ignored_right_pattern_lines > 0
     {

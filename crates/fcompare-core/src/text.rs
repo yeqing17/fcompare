@@ -115,6 +115,10 @@ pub struct TextCompareOptions {
     pub ignore_line_regexes: Vec<String>,
     /// Character encoding used to decode both text files before comparison.
     pub encoding: TextEncodingChoice,
+    /// Forced alignment anchor pairs of 0-based original line indices `(left, right)`.
+    /// Each anchor line is paired with the other anchor line on one row, and each
+    /// region between consecutive anchors is diffed independently.
+    pub alignment_anchors: Vec<(usize, usize)>,
 }
 
 impl Default for TextCompareOptions {
@@ -128,6 +132,7 @@ impl Default for TextCompareOptions {
             ignore_line_patterns: Vec::new(),
             ignore_line_regexes: Vec::new(),
             encoding: TextEncodingChoice::Auto,
+            alignment_anchors: Vec::new(),
         }
     }
 }
@@ -172,6 +177,39 @@ impl TextCompareOptions {
         self.encoding = encoding;
         self
     }
+
+    pub fn with_alignment_anchors(mut self, anchors: Vec<(usize, usize)>) -> Self {
+        self.alignment_anchors = anchors;
+        self
+    }
+}
+
+/// Parses 1-based `LEFT:RIGHT` anchor pairs separated by commas, semicolons or
+/// whitespace into 0-based original line-index pairs. An empty string yields no anchors.
+pub fn parse_alignment_anchors(spec: &str) -> std::result::Result<Vec<(usize, usize)>, String> {
+    let mut anchors = Vec::new();
+    for token in spec
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .filter(|t| !t.is_empty())
+    {
+        let parts: Vec<&str> = token.split(':').collect();
+        if parts.len() != 2 {
+            return Err(format!(
+                "invalid alignment anchor {token:?}: expected 1-based LEFT:RIGHT line numbers (for example 12:15)"
+            ));
+        }
+        let left = parts[0].trim().parse::<usize>().ok().filter(|&n| n >= 1);
+        let right = parts[1].trim().parse::<usize>().ok().filter(|&n| n >= 1);
+        match (left, right) {
+            (Some(l), Some(r)) => anchors.push((l - 1, r - 1)),
+            _ => {
+                return Err(format!(
+                    "invalid alignment anchor {token:?}: line numbers must be positive integers"
+                ));
+            }
+        }
+    }
+    Ok(anchors)
 }
 
 /// Category of one aligned side-by-side row.
@@ -857,33 +895,17 @@ pub fn compare_text(left: &str, right: &str) -> TextComparison {
 }
 
 /// Compares two texts. Lines are first normalized according to `options`, then
-/// aligned with Myers' algorithm; paired lines receive word-level highlights.
+/// aligned with Myers' algorithm (segmented by any validated `alignment_anchors`);
+/// paired lines receive word-level highlights. Invalid or omitted anchor pairs
+/// are skipped defensively; call [`validate_alignment_anchors`] first to report them.
 pub fn compare_text_with(left: &str, right: &str, options: &TextCompareOptions) -> TextComparison {
     let left_all = split_text_lines(left);
     let right_all = split_text_lines(right);
     let ignore_line_regexes = compile_ignore_line_regexes(options);
-    let mut left_lines = Vec::new();
-    let mut right_lines = Vec::new();
-    let (mut ignored_left_blanks, mut ignored_left_pattern_lines) = (0, 0);
-    let (mut ignored_right_blanks, mut ignored_right_pattern_lines) = (0, 0);
-    for line in &left_all {
-        if options.ignore_blank_lines && line.text.trim().is_empty() {
-            ignored_left_blanks += 1;
-        } else if is_ignored_by_pattern(&line.text, options, &ignore_line_regexes) {
-            ignored_left_pattern_lines += 1;
-        } else {
-            left_lines.push(line.clone());
-        }
-    }
-    for line in &right_all {
-        if options.ignore_blank_lines && line.text.trim().is_empty() {
-            ignored_right_blanks += 1;
-        } else if is_ignored_by_pattern(&line.text, options, &ignore_line_regexes) {
-            ignored_right_pattern_lines += 1;
-        } else {
-            right_lines.push(line.clone());
-        }
-    }
+    let (left_lines, left_map, ignored_left_blanks, ignored_left_pattern_lines) =
+        filter_source_lines(&left_all, options, &ignore_line_regexes);
+    let (right_lines, right_map, ignored_right_blanks, ignored_right_pattern_lines) =
+        filter_source_lines(&right_all, options, &ignore_line_regexes);
 
     let left_keys: Vec<String> = left_lines
         .iter()
@@ -895,7 +917,6 @@ pub fn compare_text_with(left: &str, right: &str, options: &TextCompareOptions) 
         .collect();
     let left_refs: Vec<&str> = left_keys.iter().map(String::as_str).collect();
     let right_refs: Vec<&str> = right_keys.iter().map(String::as_str).collect();
-    let diff = TextDiff::from_slices(&left_refs, &right_refs);
 
     let mut rows = Vec::new();
     let mut stats = DiffStats {
@@ -908,6 +929,175 @@ pub fn compare_text_with(left: &str, right: &str, options: &TextCompareOptions) 
         ..DiffStats::default()
     };
 
+    let mut anchors = Vec::with_capacity(options.alignment_anchors.len());
+    for &(l, r) in &options.alignment_anchors {
+        if let (Some(lf), Some(rf)) = (
+            left_map.get(l).copied().flatten(),
+            right_map.get(r).copied().flatten(),
+        ) {
+            let increasing = anchors.last().is_none_or(|&(pl, pr)| lf > pl && rf > pr);
+            if increasing {
+                anchors.push((lf, rf));
+            }
+        }
+    }
+
+    let (mut cursor_l, mut cursor_r) = (0_usize, 0_usize);
+    for (anchor_l, anchor_r) in anchors {
+        append_segment_rows(
+            cursor_l,
+            anchor_l,
+            cursor_r,
+            anchor_r,
+            &left_lines,
+            &right_lines,
+            &left_refs,
+            &right_refs,
+            options,
+            &mut rows,
+            &mut stats,
+        );
+        if left_keys[anchor_l] == right_keys[anchor_r] {
+            rows.push(equal_row(&left_lines[anchor_l], &right_lines[anchor_r]));
+            stats.equal += 1;
+        } else {
+            rows.push(changed_row(
+                &left_lines[anchor_l],
+                &right_lines[anchor_r],
+                options,
+            ));
+            stats.changed += 1;
+        }
+        cursor_l = anchor_l + 1;
+        cursor_r = anchor_r + 1;
+    }
+    append_segment_rows(
+        cursor_l,
+        left_lines.len(),
+        cursor_r,
+        right_lines.len(),
+        &left_lines,
+        &right_lines,
+        &left_refs,
+        &right_refs,
+        options,
+        &mut rows,
+        &mut stats,
+    );
+
+    let hunks = collect_hunks(&rows);
+    TextComparison {
+        rows,
+        stats,
+        options: options.clone(),
+        hunks,
+    }
+}
+
+/// Filters lines omitted by blank/pattern options, returning the kept lines, a
+/// map from original 0-based index to filtered index (`None` when omitted), and
+/// the per-reason skip counts.
+fn filter_source_lines(
+    all: &[SourceLine],
+    options: &TextCompareOptions,
+    regexes: &[regex::Regex],
+) -> (Vec<SourceLine>, Vec<Option<usize>>, usize, usize) {
+    let mut kept = Vec::new();
+    let mut map = Vec::with_capacity(all.len());
+    let (mut ignored_blanks, mut ignored_patterns) = (0_usize, 0_usize);
+    for line in all {
+        if options.ignore_blank_lines && line.text.trim().is_empty() {
+            ignored_blanks += 1;
+            map.push(None);
+        } else if is_ignored_by_pattern(&line.text, options, regexes) {
+            ignored_patterns += 1;
+            map.push(None);
+        } else {
+            map.push(Some(kept.len()));
+            kept.push(line.clone());
+        }
+    }
+    (kept, map, ignored_blanks, ignored_patterns)
+}
+
+/// Validates manual alignment anchors against the original inputs and the
+/// active ignore filters. Error messages refer to 1-based line numbers.
+pub fn validate_alignment_anchors(
+    left: &str,
+    right: &str,
+    options: &TextCompareOptions,
+) -> std::result::Result<(), String> {
+    if options.alignment_anchors.is_empty() {
+        return Ok(());
+    }
+    let left_all = split_text_lines(left);
+    let right_all = split_text_lines(right);
+    let regexes = compile_ignore_line_regexes(options);
+    let (_, left_map, _, _) = filter_source_lines(&left_all, options, &regexes);
+    let (_, right_map, _, _) = filter_source_lines(&right_all, options, &regexes);
+
+    let mut previous: Option<(usize, usize)> = None;
+    for &(l, r) in &options.alignment_anchors {
+        if l >= left_map.len() {
+            return Err(format!(
+                "alignment anchor left line {} is out of range for a left input with {} line(s)",
+                l + 1,
+                left_map.len()
+            ));
+        }
+        if r >= right_map.len() {
+            return Err(format!(
+                "alignment anchor right line {} is out of range for a right input with {} line(s)",
+                r + 1,
+                right_map.len()
+            ));
+        }
+        if let Some((pl, pr)) = previous
+            && (l <= pl || r <= pr)
+        {
+            return Err(format!(
+                "alignment anchors must be strictly increasing on both sides: 1-based {}:{} follows 1-based {}:{}",
+                l + 1,
+                r + 1,
+                pl + 1,
+                pr + 1
+            ));
+        }
+        if left_map[l].is_none() {
+            return Err(format!(
+                "alignment anchor left line {} is omitted by ignore blank-line or ignore-pattern filters",
+                l + 1
+            ));
+        }
+        if right_map[r].is_none() {
+            return Err(format!(
+                "alignment anchor right line {} is omitted by ignore blank-line or ignore-pattern filters",
+                r + 1
+            ));
+        }
+        previous = Some((l, r));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_segment_rows(
+    l_start: usize,
+    l_end: usize,
+    r_start: usize,
+    r_end: usize,
+    left_lines: &[SourceLine],
+    right_lines: &[SourceLine],
+    left_refs: &[&str],
+    right_refs: &[&str],
+    options: &TextCompareOptions,
+    rows: &mut Vec<TextRow>,
+    stats: &mut DiffStats,
+) {
+    if l_start == l_end && r_start == r_end {
+        return;
+    }
+    let diff = TextDiff::from_slices(&left_refs[l_start..l_end], &right_refs[r_start..r_end]);
     for op in diff.ops() {
         match *op {
             DiffOp::Equal {
@@ -917,8 +1107,8 @@ pub fn compare_text_with(left: &str, right: &str, options: &TextCompareOptions) 
             } => {
                 for offset in 0..len {
                     rows.push(equal_row(
-                        &left_lines[old_index + offset],
-                        &right_lines[new_index + offset],
+                        &left_lines[l_start + old_index + offset],
+                        &right_lines[r_start + new_index + offset],
                     ));
                     stats.equal += 1;
                 }
@@ -927,7 +1117,7 @@ pub fn compare_text_with(left: &str, right: &str, options: &TextCompareOptions) 
                 old_index, old_len, ..
             } => {
                 for offset in 0..old_len {
-                    rows.push(left_only_row(&left_lines[old_index + offset]));
+                    rows.push(left_only_row(&left_lines[l_start + old_index + offset]));
                     stats.deleted += 1;
                 }
             }
@@ -935,7 +1125,7 @@ pub fn compare_text_with(left: &str, right: &str, options: &TextCompareOptions) 
                 new_index, new_len, ..
             } => {
                 for offset in 0..new_len {
-                    rows.push(right_only_row(&right_lines[new_index + offset]));
+                    rows.push(right_only_row(&right_lines[r_start + new_index + offset]));
                     stats.inserted += 1;
                 }
             }
@@ -948,30 +1138,22 @@ pub fn compare_text_with(left: &str, right: &str, options: &TextCompareOptions) 
                 let paired = old_len.min(new_len);
                 for offset in 0..paired {
                     rows.push(changed_row(
-                        &left_lines[old_index + offset],
-                        &right_lines[new_index + offset],
+                        &left_lines[l_start + old_index + offset],
+                        &right_lines[r_start + new_index + offset],
                         options,
                     ));
                     stats.changed += 1;
                 }
                 for offset in paired..old_len {
-                    rows.push(left_only_row(&left_lines[old_index + offset]));
+                    rows.push(left_only_row(&left_lines[l_start + old_index + offset]));
                     stats.deleted += 1;
                 }
                 for offset in paired..new_len {
-                    rows.push(right_only_row(&right_lines[new_index + offset]));
+                    rows.push(right_only_row(&right_lines[r_start + new_index + offset]));
                     stats.inserted += 1;
                 }
             }
         }
-    }
-
-    let hunks = collect_hunks(&rows);
-    TextComparison {
-        rows,
-        stats,
-        options: options.clone(),
-        hunks,
     }
 }
 
@@ -1489,6 +1671,123 @@ mod tests {
         assert_eq!(result.stats.equal, 2);
         assert_eq!(result.rows.len(), 2);
         assert_eq!(result.rows[0].left_no, Some(1));
+    }
+
+    #[test]
+    fn alignment_anchors_force_pairs_with_original_line_numbers() {
+        let left = "a1\n---\na2\n---\n";
+        let right = "b1\nb2\n---\nb3\n";
+        let plain = compare_text(left, right);
+        assert!(plain.rows.iter().any(|r| {
+            r.kind == RowKind::Changed
+                && r.left_no == Some(2)
+                && r.right_no == Some(2)
+                && r.left == "---"
+                && r.right == "b2"
+        }));
+
+        let options = TextCompareOptions::default().with_alignment_anchors(vec![(1, 0)]);
+        let forced = compare_text_with(left, right, &options);
+        let anchor_row = forced
+            .rows
+            .iter()
+            .find(|r| r.left == "---" && r.right == "b1")
+            .expect("anchor pair present on one row");
+        assert_eq!(anchor_row.kind, RowKind::Changed);
+        assert_eq!(
+            (anchor_row.left_no, anchor_row.right_no),
+            (Some(2), Some(1))
+        );
+        assert!(
+            !forced
+                .rows
+                .iter()
+                .any(|r| r.left_no == Some(2) && r.right_no != Some(1))
+        );
+    }
+
+    #[test]
+    fn alignment_anchors_pair_matching_text_as_equal_and_skip_omitted_safely() {
+        let left = "top\n\nmatch\nmid1\n";
+        let right = "top\nother\nmatch\n\nmid2\n";
+        // Left line 3 ("match") is 0-based index 2; right line 3 ("match") is index 2.
+        let options = TextCompareOptions::default()
+            .with_ignore_blank_lines(true)
+            .with_alignment_anchors(vec![(2, 2), (0, 0), (99, 0)]);
+        // Non-monotonic (0,0) after (2,2) and out-of-range (99,0) are skipped defensively.
+        let result = compare_text_with(left, right, &options);
+        let anchor = result
+            .rows
+            .iter()
+            .find(|r| r.left == "match")
+            .expect("anchor row present");
+        assert_eq!(anchor.kind, RowKind::Equal);
+        assert_eq!((anchor.left_no, anchor.right_no), (Some(3), Some(3)));
+    }
+
+    #[test]
+    fn parse_alignment_anchors_handles_separators_and_bad_tokens() {
+        assert_eq!(
+            parse_alignment_anchors("").unwrap(),
+            Vec::<(usize, usize)>::new()
+        );
+        assert_eq!(
+            parse_alignment_anchors("10:12, 25:30; 4:2").unwrap(),
+            vec![(9, 11), (24, 29), (3, 1)]
+        );
+        assert_eq!(
+            parse_alignment_anchors("3:4 8:9").unwrap(),
+            vec![(2, 3), (7, 8)]
+        );
+        for bad in ["10", "0:5", "5:0", "a:2", "2:3:4", "-1:2"] {
+            assert!(
+                parse_alignment_anchors(bad).is_err(),
+                "{bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_alignment_anchors_checks_bounds_order_and_omitted_lines() {
+        let left = "one\n\ntwo\nthree\n";
+        let right = "a\nb\nc\n";
+        let plain = TextCompareOptions::default();
+        assert!(validate_alignment_anchors(left, right, &plain).is_ok());
+        let valid = plain.clone().with_alignment_anchors(vec![(0, 0), (2, 2)]);
+        assert!(validate_alignment_anchors(left, right, &valid).is_ok());
+
+        let oor = plain.clone().with_alignment_anchors(vec![(4, 0)]);
+        assert!(
+            validate_alignment_anchors(left, right, &oor)
+                .unwrap_err()
+                .contains("out of range")
+        );
+        let non_mono = plain.clone().with_alignment_anchors(vec![(2, 0), (1, 1)]);
+        assert!(
+            validate_alignment_anchors(left, right, &non_mono)
+                .unwrap_err()
+                .contains("strictly increasing")
+        );
+        let dup = plain.clone().with_alignment_anchors(vec![(1, 0), (1, 1)]);
+        assert!(
+            validate_alignment_anchors(left, right, &dup)
+                .unwrap_err()
+                .contains("strictly increasing")
+        );
+
+        // Left line 2 is blank and omitted when ignore_blank_lines is enabled.
+        let ignoring_blanks = TextCompareOptions::default()
+            .with_ignore_blank_lines(true)
+            .with_alignment_anchors(vec![(1, 1)]);
+        assert!(
+            validate_alignment_anchors(left, right, &ignoring_blanks)
+                .unwrap_err()
+                .contains("omitted")
+        );
+
+        // Serde default keeps older sessions loading cleanly.
+        let decoded: TextCompareOptions = serde_json::from_str("{}").unwrap();
+        assert!(decoded.alignment_anchors.is_empty());
     }
 
     #[test]

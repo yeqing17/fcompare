@@ -22,7 +22,7 @@ fcompare 用 Rust + [CPUI](https://cpui.io/) 把常用对照工具收进一个�
 
 | 模式 | 主要能力 |
 | --- | --- |
-| 文本比较 | 行/词级差异、EOL 提示；忽略大小写、空白、空行、换行风格及自定义通配/正则行；行内筛选、`.*` 正则筛选；全量/差异/相同/上下文/次要五种视图；逐 hunk 写回、撤销/重做、单行与全文编辑、补丁生成与严格应用、安全副本和跨重启恢复点（可显式保留最新 1/5/10/20 份并清理旧记录）；支持 UTF-8、UTF-16、GBK、Big5、Shift_JIS 等编码 |
+| 文本比较 | 行/词级差异、EOL 提示；忽略大小写、空白、空行、换行风格及自定义通配/正则行；手动对齐锚点（强制指定左行与右行同行配对，锚点之间独立 diff，CLI 支持 `--align-anchor LEFT:RIGHT`）；行内筛选、`.*` 正则筛选；全量/差异/相同/上下文/次要五种视图；逐 hunk 写回、撤销/重做、单行与全文编辑、补丁生成与严格应用、安全副本和跨重启恢复点（可显式保留最新 1/5/10/20 份并清理旧记录）；支持 UTF-8、UTF-16、GBK、Big5、Shift_JIS 等编码 |
 | 文件夹比较 | 递归、隐藏文件、按内容或快速比较、包含/排除 glob、时间容差、按文本编码比较；可选探测重命名；单向镜像和双向较新覆盖同步（确认后执行，写前快照、Undo、恢复点管理） |
 | ZIP 归档 | 只读比较目录条目；条目预览、校验单个导出、整个归档安全提取 |
 | 表格比较 | CSV / TSV / JSON / JSON Lines / XLSX（可选工作表）；按 CSV 引号语义自动检测分隔符（忽略带引号字段内的分隔符，支持双引号转义与表头内换行）；表头、键列、比较列、忽略列、记录明细；可按表头名称对齐列并支持手动列名映射（如 `qty=quantity, id=UID`）；数值绝对/相对容差、按列阈值和覆盖；启用容差时识别千分位与 `%`；可选把 ISO 日期时间按 UTC 瞬间比较（容差按秒计）；XLSX 日期样式序列在开启时按 ISO 瞬间比较 |
@@ -97,6 +97,9 @@ fcompare-cli extract-cover left.mp3 out/cover.png
 # 多版本升序排名（默认自动识别 SemVer / 自然排序）
 fcompare-cli version-sort v1.2.0 1.10.0 1.2.0 2.0.0-rc.1 1.2.0+build
 fcompare-cli version-sort --version-scheme natural item10 Item2 file1
+
+# 文本手动对齐锚点（1 起行号；可重复或逗号分隔，仅比较对齐与报告生效）
+fcompare-cli --mode text --align-anchor 2:1 --align-anchor 12:15 a.txt b.txt
 fcompare-cli --json version-sort v1.2.0 1.10.0 2.0.0-rc.1
 # 全局开关也可放在子命令之前；子命令自己的 --version-scheme/--json 优先
 fcompare-cli --version-scheme natural version-sort item10 item2
@@ -124,7 +127,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --quiet
 ```
 
-当前共 **256 个测试**：核心 207、CLI 35、桌面 14。`push` 到 `main` 或 PR 时，[ci.yml](.github/workflows/ci.yml) 在 `windows-latest` 上执行以上检查并分别构建桌面端与 CLI；推送 `v*` 标签时，[release.yml](.github/workflows/release.yml) 校验版本、测试、构建并发布桌面端/CLI exe、ZIP 与 `SHA256SUMS`。示例：
+当前共 **262 个测试**：核心 211、CLI 36、桌面 15。`push` 到 `main` 或 PR 时，[ci.yml](.github/workflows/ci.yml) 在 `windows-latest` 上执行以上检查并分别构建桌面端与 CLI；推送 `v*` 标签时，[release.yml](.github/workflows/release.yml) 校验版本、测试、构建并发布桌面端/CLI exe、ZIP 与 `SHA256SUMS`。示例：
 
 ```bash
 git tag v0.1.0
