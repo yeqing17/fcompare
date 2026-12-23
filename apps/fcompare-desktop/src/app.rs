@@ -37,6 +37,7 @@ pub enum Tool {
 
 /// The most recent comparison, typed by engine. Exactly one variant is stored
 /// at a time.
+#[derive(Clone)]
 pub enum Results {
     Text(TextComparison),
     Folder(fcompare_core::FolderComparison),
@@ -610,6 +611,7 @@ pub const TEXT_RETENTION_OPTIONS: [(usize, &str); 4] = [
 
 pub struct FCompareApp {
     pub session: Session,
+    pub tab_list: crate::tabs::TabList,
     pub tool: Tool,
     pub results: Option<Results>,
     pub error: Option<String>,
@@ -688,6 +690,9 @@ impl FCompareApp {
         let logo = Bitmap::from_png(include_bytes!("../assets/icon-128.png")).ok();
         let mut app = Self {
             session,
+            tab_list: crate::tabs::TabList::new(crate::tabs::ComparisonTab::blank(
+                CompareMode::Text,
+            )),
             tool: Tool::Compare,
             results: None,
             error: None,
@@ -755,6 +760,7 @@ impl FCompareApp {
                 }
             }
         }
+        app.tab_list = crate::tabs::TabList::new(app.capture_tab_snapshot());
         app
     }
 
@@ -767,6 +773,95 @@ impl FCompareApp {
 
     pub fn persist_session(&self) {
         let _ = self.session.save(&config::session_path());
+    }
+
+    pub fn capture_tab_snapshot(&self) -> crate::tabs::ComparisonTab {
+        crate::tabs::ComparisonTab {
+            session: self.session.clone(),
+            left_path: self.left_path.clone(),
+            right_path: self.right_path.clone(),
+            version_left: self.version_left.clone(),
+            version_right: self.version_right.clone(),
+            text_anchor_input: self.text_anchor_input.clone(),
+            version_rank_descending: self.version_rank_descending,
+            filter: self.filter.clone(),
+            selected: self.selected,
+            show_input: self.show_input,
+            last_ms: self.last_ms,
+            results: self.results.clone(),
+            error: self.error.clone(),
+        }
+    }
+
+    pub fn apply_tab_snapshot(&mut self, tab: crate::tabs::ComparisonTab) {
+        self.session = tab.session;
+        self.left_path = tab.left_path;
+        self.right_path = tab.right_path;
+        self.version_left = tab.version_left;
+        self.version_right = tab.version_right;
+        self.text_anchor_input = tab.text_anchor_input;
+        self.version_rank_descending = tab.version_rank_descending;
+        self.filter = tab.filter;
+        self.selected = tab.selected;
+        self.show_input = tab.show_input;
+        self.last_ms = tab.last_ms;
+        self.results = tab.results;
+        self.error = tab.error;
+        self.tool = Tool::Compare;
+        // Per-tab view state / safety caches must never leak across tabs.
+        self.scroll_request = None;
+        self.pending_nav = views::NavAction::None;
+        self.focus_filter = false;
+        self.text_edit = TextEditState::default();
+        self.text_history = TextHistoryState::default();
+        self.archive_preview = None;
+        self.archive_export = None;
+        self.archive_extract_all = None;
+        self.archive_message = None;
+        self.archive_error = None;
+        // Force image preview bitmaps to rebuild for the newly active tab while
+        // keeping the shared offset text fields aligned with its session.
+        self.generation = self.generation.wrapping_add(1);
+        self.image.generation = 0;
+        self.image.offset_x_text = self.session.image.offset_x.to_string();
+        self.image.offset_y_text = self.session.image.offset_y.to_string();
+        self.image.search_radius_text = self.session.image.offset_search_radius.to_string();
+    }
+
+    pub fn add_comparison_tab(&mut self) -> bool {
+        self.tool = Tool::Compare;
+        let current = self.capture_tab_snapshot();
+        let mode = current.session.mode;
+        let blank = crate::tabs::ComparisonTab::blank(mode);
+        if let Some(next) = self.tab_list.insert_new(current, blank) {
+            self.apply_tab_snapshot(next);
+            self.persist_session();
+            true
+        } else {
+            self.error = Some(format!(
+                "最多同时打开 {} 个比较标签；可先关闭不用的标签。",
+                crate::tabs::MAX_COMPARISON_TABS
+            ));
+            false
+        }
+    }
+
+    pub fn switch_comparison_tab(&mut self, index: usize) {
+        let current = self.capture_tab_snapshot();
+        if let Some(next) = self.tab_list.switch_to(current, index) {
+            self.apply_tab_snapshot(next);
+            self.persist_session();
+        }
+    }
+
+    pub fn close_comparison_tab(&mut self, index: usize) {
+        let current = self.capture_tab_snapshot();
+        let mode = current.session.mode;
+        let next = self
+            .tab_list
+            .close(current, index, crate::tabs::ComparisonTab::blank(mode));
+        self.apply_tab_snapshot(next);
+        self.persist_session();
     }
 
     pub fn switch_mode(&mut self, mode: CompareMode) {
@@ -2311,6 +2406,82 @@ impl FCompareApp {
     }
 
     fn workspace(&mut self, ui: &mut Ui<'_>, pal: &Palette) {
+        if self.tool == Tool::Compare {
+            self.comparison_tab_bar(ui, pal);
+        }
+        self.workspace_body(ui, pal);
+    }
+
+    fn comparison_tab_bar(&mut self, ui: &mut Ui<'_>, pal: &Palette) {
+        let mut switch_to: Option<usize> = None;
+        let mut close_idx: Option<usize> = None;
+        let mut want_new = false;
+        let active = self
+            .tab_list
+            .active
+            .min(self.tab_list.len().saturating_sub(1));
+        let tab_count = self.tab_list.len();
+        ui.row()
+            .w_fill()
+            .gap(6.0)
+            .p(6.0)
+            .items_center()
+            .bg(pal.surface_alt)
+            .children(|ui| {
+                ui.text("会话标签").muted().text_sm();
+                for (i, tab) in self.tab_list.tabs.iter().enumerate() {
+                    let title = tab.title(i);
+                    let label = if i == active {
+                        format!("● {title}")
+                    } else {
+                        title
+                    };
+                    let button = ui
+                        .button(label)
+                        .small()
+                        .tooltip("切换到该比较标签；每个标签独立保存输入、选项、结果和筛选");
+                    let clicked = if i == active {
+                        button.primary().clicked()
+                    } else {
+                        button.outline().clicked()
+                    };
+                    if clicked {
+                        switch_to = Some(i);
+                    }
+                    if ui
+                        .button("×")
+                        .small()
+                        .ghost()
+                        .tooltip("关闭此比较标签（Ctrl+W）")
+                        .clicked()
+                    {
+                        close_idx = Some(i);
+                    }
+                }
+                if tab_count < crate::tabs::MAX_COMPARISON_TABS
+                    && ui
+                        .button("＋ 新标签")
+                        .small()
+                        .outline()
+                        .tooltip("新建一个比较标签（Ctrl+T），快捷键同浏览器/编辑器习惯")
+                        .clicked()
+                {
+                    want_new = true;
+                }
+                ui.text(format!("{tab_count}/{}", crate::tabs::MAX_COMPARISON_TABS))
+                    .muted()
+                    .text_sm();
+            });
+        if let Some(idx) = switch_to {
+            self.switch_comparison_tab(idx);
+        } else if let Some(idx) = close_idx {
+            self.close_comparison_tab(idx);
+        } else if want_new {
+            self.add_comparison_tab();
+        }
+    }
+
+    fn workspace_body(&mut self, ui: &mut Ui<'_>, pal: &Palette) {
         if self.tool == Tool::Merge {
             detail_views::merge_view(ui, self, pal);
             return;
@@ -4339,6 +4510,10 @@ impl FCompareApp {
             }
         } else if self.tool == Tool::Compare && ui.shortcut_pressed(Shortcut::command('r')) {
             self.run_compare();
+        } else if self.tool == Tool::Compare && ui.shortcut_pressed(Shortcut::command('t')) {
+            self.add_comparison_tab();
+        } else if self.tool == Tool::Compare && ui.shortcut_pressed(Shortcut::command('w')) {
+            self.close_comparison_tab(self.tab_list.active);
         } else if self.tool == Tool::Compare
             && matches!(
                 self.results,

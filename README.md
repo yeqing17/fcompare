@@ -29,7 +29,7 @@ fcompare 用 Rust + [CPUI](https://cpui.io/) 把常用对照工具收进一个�
 | 三路合并 | 自动合并非冲突区；逐冲突选左/右/两者/基线，或直接编辑完整结果并保存 |
 | 图像比较 | 像素差异、通道容差、忽略 alpha、缩放 50%–200%、平移与适配；手动或自动像素对齐偏移（画布并集扩展，搜索半径可调）与对齐后左图/右图/差异叠加图导出（支持 PNG、JPEG、BMP、WebP 格式互转与可选 `X,Y,宽,高` 矩形裁剪）；按 EXIF 方向自动校正，显示亮度直方图、格式、解码色彩、位深、方向和文件大小 |
 | 十六进制 / MP3 / 版本号 | 字节级变更与 hunk；MP3 帧和 ID3 字段（含 APIC/PIC 封面元数据、内嵌封面预览与导出）；SemVer 与逐段版本差异；多版本升序排名（稳定保留并列输入顺序，竞争排名如 1、2、2、4；桌面批量排序支持多行/逗号分隔列表、升降序切换与 TSV 复制；CLI 支持自动/显式方案与 JSON 输出） |
-| 桌面与 CLI | 中文界面、五个视图切换、快捷键导航、可复制路径/行/全文/记录/报告/结果；四种报告格式（text/Markdown/HTML/JSON；HTML 报告可在浏览器里离线筛选明细行）；本机会话库与最近记录 |
+| 桌面与 CLI | 中文界面、五个视图切换、多标签比较（顶部“会话标签”栏最多同时打开 8 个标签，每个标签独立保存输入、选项、结果与筛选，支持新建、点击切换、单个关闭、关闭最后标签后重置为空白标签，快捷键 `Ctrl+T` 新建 / `Ctrl+W` 关闭当前标签，多标签本身仅驻留当前进程内存，活动标签的会话照常持久化；跨标签文本撤销缓存与未确认草稿在切换时清理以防串文件）、快捷键导航、可复制路径/行/全文/记录/报告/结果；四种报告格式（text/Markdown/HTML/JSON；HTML 报告可在浏览器里离线筛选明细行）；本机会话库与最近记录 |
 
 ![三方合并](docs/screenshots/merge-zh.png)
 
@@ -128,7 +128,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --quiet
 ```
 
-当前共 **272 个测试**：核心 219、CLI 37、桌面 16。`push` 到 `main` 或 PR 时，[ci.yml](.github/workflows/ci.yml) 在 `windows-latest` 上执行以上检查并分别构建桌面端与 CLI；推送 `v*` 标签时，[release.yml](.github/workflows/release.yml) 校验版本、测试、构建并发布桌面端/CLI exe、ZIP 与 `SHA256SUMS`。示例：
+当前共 **276 个测试**：核心 219、CLI 37、桌面 20。`push` 到 `main` 或 PR 时，[ci.yml](.github/workflows/ci.yml) 在 `windows-latest` 上执行以上检查并分别构建桌面端与 CLI；推送 `v*` 标签时，[release.yml](.github/workflows/release.yml) 校验版本、测试、构建并发布桌面端/CLI exe、ZIP 与 `SHA256SUMS`。示例：
 
 ```bash
 git tag v0.1.0
