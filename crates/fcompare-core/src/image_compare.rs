@@ -7,12 +7,49 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{IoContext, Result};
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// Default search radius (pixels) used by automatic image offset alignment.
+pub const DEFAULT_OFFSET_SEARCH_RADIUS: u32 = 16;
+/// Hard cap on the automatic alignment search radius to bound search work.
+pub const MAX_OFFSET_SEARCH_RADIUS: u32 = 128;
+/// Hard cap on manual pixel offsets so an extreme value cannot allocate a giant canvas.
+pub const MAX_IMAGE_OFFSET: i32 = 2048;
+
+fn default_offset_search_radius() -> u32 {
+    DEFAULT_OFFSET_SEARCH_RADIUS
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImageCompareOptions {
     /// Per-channel tolerance (0 = exact match, 255 = ignore all colour differences).
     pub tolerance: u8,
     /// Ignore the alpha channel while comparing.
     pub ignore_alpha: bool,
+    /// Horizontal displacement of the right image relative to the left (positive = right).
+    #[serde(default)]
+    pub offset_x: i32,
+    /// Vertical displacement of the right image relative to the left (positive = down).
+    #[serde(default)]
+    pub offset_y: i32,
+    /// When true, search candidate offsets within ±`offset_search_radius` for the
+    /// best overlap match instead of using the manual `offset_x` / `offset_y`.
+    #[serde(default)]
+    pub auto_align_offset: bool,
+    /// Maximum search distance from (0, 0) for `auto_align_offset` (0..=128 pixels).
+    #[serde(default = "default_offset_search_radius")]
+    pub offset_search_radius: u32,
+}
+
+impl Default for ImageCompareOptions {
+    fn default() -> Self {
+        Self {
+            tolerance: 0,
+            ignore_alpha: false,
+            offset_x: 0,
+            offset_y: 0,
+            auto_align_offset: false,
+            offset_search_radius: DEFAULT_OFFSET_SEARCH_RADIUS,
+        }
+    }
 }
 
 impl ImageCompareOptions {
@@ -23,6 +60,18 @@ impl ImageCompareOptions {
 
     pub fn with_ignore_alpha(mut self, ignore: bool) -> Self {
         self.ignore_alpha = ignore;
+        self
+    }
+
+    pub fn with_offset(mut self, offset_x: i32, offset_y: i32) -> Self {
+        self.offset_x = offset_x;
+        self.offset_y = offset_y;
+        self
+    }
+
+    pub fn with_auto_align_offset(mut self, enabled: bool, search_radius: u32) -> Self {
+        self.auto_align_offset = enabled;
+        self.offset_search_radius = search_radius;
         self
     }
 }
@@ -67,6 +116,14 @@ impl RawImage {
         RgbaImage::from_raw(self.width, self.height, self.rgba.clone())
             .expect("RawImage invariants guarantee a valid RGBA buffer")
     }
+
+    /// Encodes the image as PNG bytes for diff-map export or reports.
+    pub fn to_png_bytes(&self) -> Result<Vec<u8>> {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(self.to_rgba_image())
+            .write_to(&mut cursor, image::ImageFormat::Png)?;
+        Ok(cursor.into_inner())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -88,6 +145,12 @@ pub struct ImageDiffStats {
     pub mean_absolute_error: f64,
     /// Percentage of canvas pixels that differ, in 0..=100.
     pub differing_percent: f64,
+    /// Actual horizontal shift of the right image relative to the left that was applied.
+    #[serde(default)]
+    pub applied_offset_x: i32,
+    /// Actual vertical shift of the right image relative to the left that was applied.
+    #[serde(default)]
+    pub applied_offset_y: i32,
 }
 
 impl ImageDiffStats {
@@ -149,22 +212,34 @@ impl ImageComparison {
         self.stats.is_identical()
     }
 
-    /// Left or right image padded (transparent) to the aligned canvas.
+    /// Left or right image padded (transparent) and positioned on the aligned canvas.
     pub fn aligned(&self, right_side: bool) -> RawImage {
         let source = if right_side { &self.right } else { &self.left };
-        if source.width == self.stats.canvas_width && source.height == self.stats.canvas_height {
+        let ox = self.stats.applied_offset_x as i64;
+        let oy = self.stats.applied_offset_y as i64;
+        let (min_x, min_y, canvas_width, canvas_height) =
+            canvas_geometry(&self.left, &self.right, ox, oy);
+        let place_x = if right_side { ox - min_x } else { -min_x } as u32;
+        let place_y = if right_side { oy - min_y } else { -min_y } as u32;
+        if place_x == 0
+            && place_y == 0
+            && source.width == canvas_width
+            && source.height == canvas_height
+        {
             return source.clone();
         }
-        let mut rgba =
-            vec![0_u8; self.stats.canvas_width as usize * self.stats.canvas_height as usize * 4];
+        let mut rgba = vec![0_u8; canvas_width as usize * canvas_height as usize * 4];
         let row_bytes = source.width as usize * 4;
         for y in 0..source.height as usize {
             let source_start = y * row_bytes;
-            let target_start = (y * self.stats.canvas_width as usize) * 4;
-            rgba[target_start..target_start + row_bytes]
-                .copy_from_slice(&source.rgba[source_start..source_start + row_bytes]);
+            let target_start =
+                ((place_y as usize + y) * canvas_width as usize + place_x as usize) * 4;
+            if target_start + row_bytes <= rgba.len() {
+                rgba[target_start..target_start + row_bytes]
+                    .copy_from_slice(&source.rgba[source_start..source_start + row_bytes]);
+            }
         }
-        RawImage::new(self.stats.canvas_width, self.stats.canvas_height, rgba)
+        RawImage::new(canvas_width, canvas_height, rgba)
     }
 }
 
@@ -231,14 +306,134 @@ fn composite_overlay(base: Option<[u8; 4]>, other: Option<[u8; 4]>, differing: b
     [faded, faded, faded, 255]
 }
 
+fn pixel_i64(image: &RawImage, x: i64, y: i64) -> Option<[u8; 4]> {
+    if x < 0 || y < 0 {
+        return None;
+    }
+    image.pixel(x as u32, y as u32)
+}
+
+/// Returns `(min_x, min_y, canvas_width, canvas_height)` for a right image placed at
+/// virtual position `(ox, oy)` while the left image sits at `(0, 0)`.
+fn canvas_geometry(left: &RawImage, right: &RawImage, ox: i64, oy: i64) -> (i64, i64, u32, u32) {
+    let min_x = ox.min(0);
+    let min_y = oy.min(0);
+    let max_x = (left.width as i64).max(ox + right.width as i64);
+    let max_y = (left.height as i64).max(oy + right.height as i64);
+    (
+        min_x,
+        min_y,
+        (max_x - min_x).max(0) as u32,
+        (max_y - min_y).max(0) as u32,
+    )
+}
+
+/// Finds the `(offset_x, offset_y)` displacement of the right image relative to the
+/// left that minimises mean absolute channel difference over the overlapping area.
+/// Ties prefer smaller offsets (and `(0, 0)` first); candidates need at least 25% of
+/// the smaller image's area to overlap so tiny corner touches cannot win spuriously.
+pub fn find_best_offset(
+    left: &RawImage,
+    right: &RawImage,
+    options: &ImageCompareOptions,
+) -> (i32, i32) {
+    let radius = i64::from(
+        options
+            .offset_search_radius
+            .min(MAX_OFFSET_SEARCH_RADIUS)
+            .min(MAX_IMAGE_OFFSET as u32),
+    );
+    let min_area =
+        i64::from(left.width.min(right.width)) * i64::from(left.height.min(right.height));
+    let min_overlap = (min_area / 4).max(1);
+    let channels = if options.ignore_alpha { 3 } else { 4 } as u64;
+
+    let score_candidate = |dx: i64, dy: i64| -> Option<(u64, i64, i64, i64, i64, i64)> {
+        let ov_x0 = dx.max(0);
+        let ov_y0 = dy.max(0);
+        let ov_x1 = i64::from(left.width).min(dx + i64::from(right.width));
+        let ov_y1 = i64::from(left.height).min(dy + i64::from(right.height));
+        if ov_x1 <= ov_x0 || ov_y1 <= ov_y0 || (ov_x1 - ov_x0) * (ov_y1 - ov_y0) < min_overlap {
+            return None;
+        }
+        let area = (ov_x1 - ov_x0) * (ov_y1 - ov_y0);
+        let step = ((area as f64 / 1024.0).sqrt().ceil() as i64).max(1);
+        let mut delta_sum = 0_u64;
+        let mut samples = 0_u64;
+        for vy in (ov_y0..ov_y1).step_by(step as usize) {
+            for vx in (ov_x0..ov_x1).step_by(step as usize) {
+                let Some(a) = pixel_i64(left, vx, vy) else {
+                    continue;
+                };
+                let Some(b) = pixel_i64(right, vx - dx, vy - dy) else {
+                    continue;
+                };
+                for c in 0..channels as usize {
+                    delta_sum += u64::from(a[c].abs_diff(b[c]));
+                }
+                samples += 1;
+            }
+        }
+        if samples == 0 {
+            return None;
+        }
+        let mae_ppm = delta_sum.saturating_mul(1_000_000) / (samples * channels);
+        Some((mae_ppm, dx.abs() + dy.abs(), dx.abs(), dy.abs(), dx, dy))
+    };
+
+    type CandidateScore = (u64, i64, i64, i64, i64, i64);
+    let consider = |best: &mut Option<CandidateScore>, dx: i64, dy: i64| {
+        if let Some(candidate) = score_candidate(dx, dy)
+            && best.as_ref().is_none_or(|current| candidate < *current)
+        {
+            *best = Some(candidate);
+        }
+    };
+    let mut best: Option<CandidateScore> = score_candidate(0, 0);
+
+    let coarse_step = (radius / 16).max(1);
+    let mut d = -radius;
+    while d <= radius {
+        let mut e = -radius;
+        while e <= radius {
+            consider(&mut best, e, d);
+            e += coarse_step;
+        }
+        d += coarse_step;
+    }
+    consider(&mut best, radius, radius);
+    consider(&mut best, -radius, radius);
+    consider(&mut best, radius, -radius);
+    consider(&mut best, -radius, -radius);
+
+    if coarse_step > 1 {
+        let (best_x, best_y) = best.map_or((0, 0), |c| (c.4, c.5));
+        for dy in (best_y - coarse_step).max(-radius)..=(best_y + coarse_step).min(radius) {
+            for dx in (best_x - coarse_step).max(-radius)..=(best_x + coarse_step).min(radius) {
+                consider(&mut best, dx, dy);
+            }
+        }
+    }
+
+    best.map_or((0, 0), |c| (c.4 as i32, c.5 as i32))
+}
+
 /// Compares two decoded RGBA images.
 pub fn compare_raw_images(
     left: &RawImage,
     right: &RawImage,
     options: &ImageCompareOptions,
 ) -> ImageComparison {
-    let canvas_width = left.width.max(right.width);
-    let canvas_height = left.height.max(right.height);
+    let (ox, oy): (i64, i64) = if options.auto_align_offset {
+        let (x, y) = find_best_offset(left, right, options);
+        (i64::from(x), i64::from(y))
+    } else {
+        (
+            options.offset_x.clamp(-MAX_IMAGE_OFFSET, MAX_IMAGE_OFFSET) as i64,
+            options.offset_y.clamp(-MAX_IMAGE_OFFSET, MAX_IMAGE_OFFSET) as i64,
+        )
+    };
+    let (min_x, min_y, canvas_width, canvas_height) = canvas_geometry(left, right, ox, oy);
     let total_pixels = canvas_width as u64 * canvas_height as u64;
     let mut diff_rgba = vec![255_u8; canvas_width as usize * canvas_height as usize * 4];
     let mut equal_pixels = 0_u64;
@@ -251,8 +446,10 @@ pub fn compare_raw_images(
 
     for y in 0..canvas_height {
         for x in 0..canvas_width {
-            let left_pixel = left.pixel(x, y);
-            let right_pixel = right.pixel(x, y);
+            let vx = min_x + i64::from(x);
+            let vy = min_y + i64::from(y);
+            let left_pixel = pixel_i64(left, vx, vy);
+            let right_pixel = pixel_i64(right, vx - ox, vy - oy);
             let mut differing = left_pixel.is_none() != right_pixel.is_none();
             let mut counted = true;
             match (left_pixel, right_pixel) {
@@ -318,6 +515,8 @@ pub fn compare_raw_images(
         max_channel_delta,
         mean_absolute_error,
         differing_percent,
+        applied_offset_x: ox as i32,
+        applied_offset_y: oy as i32,
     };
     ImageComparison {
         options: options.clone(),
@@ -492,5 +691,165 @@ mod tests {
         assert_eq!(comparison.left, comparison.right);
         assert!(comparison.is_identical());
         let _ = std::fs::remove_file(path);
+    }
+
+    fn patterned(width: u32, height: u32) -> RawImage {
+        let mut image = solid(width, height, [0, 0, 0, 255]);
+        for y in 0..height {
+            for x in 0..width {
+                let r = ((x * 17 + y * 31) % 251) as u8;
+                let g = ((x * 43 + y * 13) % 251) as u8;
+                let b = ((x * 7 + y * 59) % 251) as u8;
+                set_pixel(&mut image, x, y, [r, g, b, 255]);
+            }
+        }
+        image
+    }
+
+    /// Builds the right image for which placing it at displacement `(ox, oy)` relative
+    /// to `left` makes its overlapping pixels match `left` exactly.
+    fn right_for_offset(left: &RawImage, ox: i32, oy: i32, width: u32, height: u32) -> RawImage {
+        let mut background = solid(width, height, [0, 0, 0, 255]);
+        // Use a different pattern for the fill so unaligned background never matches by chance.
+        for y in 0..height {
+            for x in 0..width {
+                let v = ((x * 101 + y * 67 + 17) % 251) as u8;
+                let fill = [v, v.wrapping_add(37), v.wrapping_add(91), 255];
+                let vx = i64::from(x) + i64::from(ox);
+                let vy = i64::from(y) + i64::from(oy);
+                if vx >= 0 && vy >= 0 && vx < i64::from(left.width) && vy < i64::from(left.height) {
+                    set_pixel(
+                        &mut background,
+                        x,
+                        y,
+                        left.pixel(vx as u32, vy as u32).unwrap(),
+                    );
+                } else {
+                    set_pixel(&mut background, x, y, fill);
+                }
+            }
+        }
+        background
+    }
+
+    #[test]
+    fn manual_offset_aligns_shifted_images_and_expands_canvas() {
+        let left = patterned(8, 6);
+        let right = right_for_offset(&left, 2, 1, 8, 6);
+        let unshifted = compare_raw_images(&left, &right, &ImageCompareOptions::default());
+        assert_eq!(
+            (
+                unshifted.stats.applied_offset_x,
+                unshifted.stats.applied_offset_y
+            ),
+            (0, 0)
+        );
+
+        let options = ImageCompareOptions::default().with_offset(2, 1);
+        let shifted = compare_raw_images(&left, &right, &options);
+        assert_eq!(
+            (
+                shifted.stats.applied_offset_x,
+                shifted.stats.applied_offset_y
+            ),
+            (2, 1)
+        );
+        assert_eq!(
+            (shifted.stats.canvas_width, shifted.stats.canvas_height),
+            (10, 7)
+        );
+        assert_eq!(shifted.stats.equal_pixels, 30);
+        assert_eq!(shifted.stats.max_channel_delta, 255);
+
+        let aligned_left = shifted.aligned(false);
+        let aligned_right = shifted.aligned(true);
+        assert_eq!((aligned_left.width, aligned_left.height), (10, 7));
+        for y in 1..6 {
+            for x in 2..8 {
+                assert_eq!(aligned_left.pixel(x, y), aligned_right.pixel(x, y));
+            }
+        }
+
+        // Negative offset places the right image to the upper-left of the origin.
+        let right_neg = right_for_offset(&left, -2, -1, 8, 6);
+        let neg = compare_raw_images(
+            &left,
+            &right_neg,
+            &ImageCompareOptions::default().with_offset(-2, -1),
+        );
+        assert_eq!(
+            (neg.stats.applied_offset_x, neg.stats.applied_offset_y),
+            (-2, -1)
+        );
+        assert_eq!(neg.stats.equal_pixels, 30);
+        let neg_left = neg.aligned(false);
+        let neg_right = neg.aligned(true);
+        for y in 0..5 {
+            for x in 0..6 {
+                assert_eq!(neg_left.pixel(x + 2, y + 1), neg_right.pixel(x + 2, y + 1));
+            }
+        }
+    }
+
+    #[test]
+    fn auto_align_finds_shift_and_prefers_zero_on_ties() {
+        let left = patterned(12, 10);
+        let right = right_for_offset(&left, 3, -2, 12, 12);
+        let options = ImageCompareOptions::default().with_auto_align_offset(true, 6);
+        assert_eq!(find_best_offset(&left, &right, &options), (3, -2));
+        let comparison = compare_raw_images(&left, &right, &options);
+        assert_eq!(
+            (
+                comparison.stats.applied_offset_x,
+                comparison.stats.applied_offset_y
+            ),
+            (3, -2)
+        );
+        assert_eq!(comparison.stats.equal_pixels, 90);
+
+        let same = patterned(12, 10);
+        let zero = compare_raw_images(&same, &same, &options);
+        assert_eq!(
+            (zero.stats.applied_offset_x, zero.stats.applied_offset_y),
+            (0, 0)
+        );
+        assert!(zero.is_identical());
+    }
+
+    #[test]
+    fn offset_options_serde_defaults_clamps_and_png_roundtrip() {
+        let legacy: ImageCompareOptions =
+            serde_json::from_str(r#"{"tolerance":5,"ignore_alpha":true}"#).unwrap();
+        assert_eq!(
+            legacy,
+            ImageCompareOptions::default()
+                .with_tolerance(5)
+                .with_ignore_alpha(true)
+        );
+        assert_eq!(legacy.offset_search_radius, DEFAULT_OFFSET_SEARCH_RADIUS);
+        assert_eq!(ImageCompareOptions::default().offset_search_radius, 16);
+
+        let tiny = solid(2, 1, [10, 20, 30, 255]);
+        let huge = compare_raw_images(
+            &tiny,
+            &tiny,
+            &ImageCompareOptions::default().with_offset(i32::MAX, i32::MIN),
+        );
+        assert_eq!(
+            (huge.stats.applied_offset_x, huge.stats.applied_offset_y),
+            (MAX_IMAGE_OFFSET, -MAX_IMAGE_OFFSET)
+        );
+
+        let diff = compare_raw_images(
+            &patterned(3, 2),
+            &patterned(3, 2),
+            &ImageCompareOptions::default().with_offset(1, 0),
+        )
+        .diff;
+        let png = diff.to_png_bytes().expect("encode diff PNG");
+        let decoded = image::load_from_memory(&png)
+            .expect("decode diff PNG")
+            .to_rgba8();
+        assert_eq!(RawImage::from_rgba8(decoded), diff);
     }
 }

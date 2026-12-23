@@ -942,6 +942,69 @@ pub fn input_card(ui: &mut Ui<'_>, app: &mut FCompareApp, pal: &Palette) {
                     ui.text("0 表示逐通道精确比较；数值越大，越能容忍压缩噪点。")
                         .muted()
                         .text_sm();
+                    ui.row().w_fill().gap(12.0).items_center().children(|ui| {
+                        ui.text("对齐偏移 X / Y").text_sm().muted();
+                        if ui
+                            .text_input(&mut app.image.offset_x_text)
+                            .placeholder("X")
+                            .w(64.0)
+                            .changed()
+                            && let Some(value) =
+                                crate::app::parse_image_offset_input(&app.image.offset_x_text)
+                            && app.session.image.offset_x != value
+                        {
+                            app.session.image.offset_x = value;
+                            changed = true;
+                        }
+                        if ui
+                            .text_input(&mut app.image.offset_y_text)
+                            .placeholder("Y")
+                            .w(64.0)
+                            .changed()
+                            && let Some(value) =
+                                crate::app::parse_image_offset_input(&app.image.offset_y_text)
+                            && app.session.image.offset_y != value
+                        {
+                            app.session.image.offset_y = value;
+                            changed = true;
+                        }
+                        changed |= ui
+                            .checkbox(&mut app.session.image.auto_align_offset, "自动对齐偏移")
+                            .changed();
+                        if app.session.image.auto_align_offset {
+                            ui.text("搜索半径").text_sm().muted();
+                            if ui
+                                .text_input(&mut app.image.search_radius_text)
+                                .placeholder("16")
+                                .w(56.0)
+                                .changed()
+                                && let Some(radius) =
+                                    crate::app::parse_image_radius_input(&app.image.search_radius_text)
+                                && app.session.image.offset_search_radius != radius
+                            {
+                                app.session.image.offset_search_radius = radius;
+                                changed = true;
+                            }
+                            ui.text("px").text_sm().muted();
+                        }
+                    });
+                    let offset_invalid = crate::app::parse_image_offset_input(&app.image.offset_x_text)
+                        .is_none()
+                        || crate::app::parse_image_offset_input(&app.image.offset_y_text).is_none();
+                    let radius_invalid = app.session.image.auto_align_offset
+                        && crate::app::parse_image_radius_input(&app.image.search_radius_text).is_none();
+                    if offset_invalid || radius_invalid {
+                        ui.text("偏移有效范围 ±2048 像素，搜索半径 0–128 像素（上次合法值仍在生效）。")
+                            .text_sm()
+                            .text_color(pal.amber);
+                    } else if app.session.image.offset_x != 0
+                        || app.session.image.offset_y != 0
+                        || app.session.image.auto_align_offset
+                    {
+                        ui.text("正 X 使右图向右、正 Y 使右图向下移动；偏移对齐会展开联合画布并重新比较。")
+                            .muted()
+                            .text_sm();
+                    }
                 }
                 CompareMode::Hex => {
                     ui.text("字节级比较无需设置：偏移、十六进制与 ASCII 会自动对齐。")

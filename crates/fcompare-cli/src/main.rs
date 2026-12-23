@@ -343,6 +343,31 @@ struct Cli {
     /// Image: ignore alpha-channel differences
     #[arg(long)]
     ignore_alpha: bool,
+    /// Image: horizontal displacement of the right image relative to the left in pixels (-2048..=2048)
+    #[arg(
+        long,
+        value_name = "PX",
+        default_value_t = 0,
+        allow_negative_numbers = true
+    )]
+    image_offset_x: i32,
+    /// Image: vertical displacement of the right image relative to the left in pixels (-2048..=2048)
+    #[arg(
+        long,
+        value_name = "PX",
+        default_value_t = 0,
+        allow_negative_numbers = true
+    )]
+    image_offset_y: i32,
+    /// Image: automatically search for the best overlap offset instead of manual X/Y
+    #[arg(long)]
+    image_auto_align: bool,
+    /// Image: search radius in pixels for --image-auto-align (0..=128)
+    #[arg(long, value_name = "PX", default_value_t = fcompare_core::DEFAULT_OFFSET_SEARCH_RADIUS)]
+    image_offset_search_radius: u32,
+    /// Image: also write the colour-highlighted difference map PNG to this path
+    #[arg(long, value_name = "PATH")]
+    image_diff_out: Option<PathBuf>,
     /// Version: auto, semver or natural
     #[arg(long, default_value = "auto")]
     version_scheme: String,
@@ -626,6 +651,25 @@ fn run(cli: &Cli) -> Result<Outcome> {
         .ok_or_else(|| Error::Message("missing RIGHT argument".to_owned()))?;
     let mode = resolve_mode(cli.mode, left, right);
     validate_ignore_line_regexes(&cli.ignore_line_regexes).map_err(Error::Message)?;
+    if !(-fcompare_core::MAX_IMAGE_OFFSET..=fcompare_core::MAX_IMAGE_OFFSET)
+        .contains(&cli.image_offset_x)
+        || !(-fcompare_core::MAX_IMAGE_OFFSET..=fcompare_core::MAX_IMAGE_OFFSET)
+            .contains(&cli.image_offset_y)
+    {
+        return Err(Error::Message(
+            "--image-offset-x and --image-offset-y must be between -2048 and 2048".to_owned(),
+        ));
+    }
+    if cli.image_offset_search_radius > fcompare_core::MAX_OFFSET_SEARCH_RADIUS {
+        return Err(Error::Message(
+            "--image-offset-search-radius must be between 0 and 128".to_owned(),
+        ));
+    }
+    if cli.image_diff_out.is_some() && mode != CompareMode::Image {
+        return Err(Error::Message(
+            "--image-diff-out is only available for image comparisons".to_owned(),
+        ));
+    }
     if cli.text_encoding.is_some() && !matches!(mode, CompareMode::Text | CompareMode::Folder) {
         return Err(Error::Message(
             "--text-encoding is only valid for text and folder comparisons".to_owned(),
@@ -750,8 +794,35 @@ fn run(cli: &Cli) -> Result<Outcome> {
             let options = ImageCompareOptions {
                 tolerance: cli.tolerance,
                 ignore_alpha: cli.ignore_alpha,
+                offset_x: cli.image_offset_x,
+                offset_y: cli.image_offset_y,
+                auto_align_offset: cli.image_auto_align,
+                offset_search_radius: cli.image_offset_search_radius,
             };
             let comparison = compare_images(left_path, right_path, &options)?;
+            if let Some(path) = &cli.image_diff_out {
+                let overwrites_input = |input: &Path| {
+                    path == input
+                        || (path.exists()
+                            && std::fs::canonicalize(path).ok()
+                                == std::fs::canonicalize(input).ok())
+                };
+                if overwrites_input(left_path) || overwrites_input(right_path) {
+                    return Err(Error::Message(
+                        "--image-diff-out must differ from the left and right input images"
+                            .to_owned(),
+                    ));
+                }
+                let png = comparison.diff.to_png_bytes()?;
+                std::fs::write(path, png).map_err(|source| Error::Io {
+                    path: Some(path.clone()),
+                    source,
+                })?;
+                eprintln!(
+                    "fcompare: image difference map written to {}",
+                    path.display()
+                );
+            }
             let report = report_from_image(left, right, &comparison);
             Ok(Outcome {
                 identical: comparison.is_identical(),
@@ -1958,6 +2029,178 @@ mod tests {
         assert!(Cli::try_parse_from(["fcompare", "version-sort"]).is_err());
     }
 
+    #[test]
+    fn image_offset_flags_parse_and_validate_bounds() {
+        let default_cli = Cli::try_parse_from(["fcompare", "a.png", "b.png"]).unwrap();
+        assert_eq!(default_cli.image_offset_x, 0);
+        assert_eq!(default_cli.image_offset_y, 0);
+        assert!(!default_cli.image_auto_align);
+        assert_eq!(
+            default_cli.image_offset_search_radius,
+            fcompare_core::DEFAULT_OFFSET_SEARCH_RADIUS
+        );
+        assert!(default_cli.image_diff_out.is_none());
+        assert!(run(&default_cli).is_err());
+        let mut bad_offset = default_cli;
+        bad_offset.image_offset_x = 3000;
+        let err = run(&bad_offset)
+            .map(|_| ())
+            .expect_err("out of range offset should fail");
+        assert!(err.to_string().contains("--image-offset-x"), "{err}");
+        bad_offset.image_offset_x = 0;
+        bad_offset.image_offset_search_radius = 200;
+        let err = run(&bad_offset)
+            .map(|_| ())
+            .expect_err("out of range radius should fail");
+        assert!(
+            err.to_string().contains("--image-offset-search-radius"),
+            "{err}"
+        );
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "image",
+            "--image-offset-x",
+            "12",
+            "--image-offset-y",
+            "-5",
+            "--image-auto-align",
+            "--image-offset-search-radius",
+            "40",
+            "--image-diff-out",
+            "out.png",
+            "a.png",
+            "b.png",
+        ])
+        .expect("image offset flags should parse, including negative values");
+        assert_eq!((cli.image_offset_x, cli.image_offset_y), (12, -5));
+        assert!(cli.image_auto_align);
+        assert_eq!(cli.image_offset_search_radius, 40);
+        assert_eq!(cli.image_diff_out.as_deref(), Some(Path::new("out.png")));
+    }
+    #[test]
+    fn image_offset_alignment_and_diff_export_work_end_to_end() {
+        let dir = scratch_dir("image-offset");
+        let left_path = dir.join("left.png");
+        let right_path = dir.join("right.png");
+        let diff_path = dir.join("diff.png");
+        let mut left_rgba = fcompare_core::RawImage::new(12, 12, vec![0; 12 * 12 * 4]);
+        let mut right_rgba = vec![255_u8; 12 * 12 * 4];
+        for i in (0..right_rgba.len()).step_by(4) {
+            right_rgba[i] = 13;
+            right_rgba[i + 1] = 201;
+            right_rgba[i + 2] = 77;
+        }
+        for y in 0..12_u32 {
+            for x in 0..12_u32 {
+                let pixel = [
+                    ((x * 19 + y * 23) % 250) as u8,
+                    ((x * 41 + y * 11) % 250) as u8,
+                    ((x * 7 + y * 53) % 250) as u8,
+                    255,
+                ];
+                let index = ((y * 12 + x) * 4) as usize;
+                left_rgba.rgba[index..index + 4].copy_from_slice(&pixel);
+                let left_x = x as i32 + 3;
+                let left_y = y as i32 - 2;
+                if left_x >= 0 && left_y >= 0 && left_x < 12 && left_y < 12 {
+                    let lx = left_x as usize;
+                    let ly = left_y as usize;
+                    right_rgba[index..index + 4].copy_from_slice(
+                        &left_rgba.rgba[(ly * 12 + lx) * 4..(ly * 12 + lx + 1) * 4],
+                    );
+                }
+            }
+        }
+        std::fs::write(&left_path, left_rgba.to_png_bytes().unwrap()).unwrap();
+        std::fs::write(
+            &right_path,
+            fcompare_core::RawImage::new(12, 12, right_rgba)
+                .to_png_bytes()
+                .unwrap(),
+        )
+        .unwrap();
+        let mut cli = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "image",
+            "--image-diff-out",
+            diff_path.to_str().unwrap(),
+            left_path.to_str().unwrap(),
+            right_path.to_str().unwrap(),
+        ])
+        .unwrap();
+        let plain = run(&cli).expect("unshifted comparison runs");
+        assert!(!plain.identical);
+        assert!(
+            plain
+                .report
+                .summary
+                .iter()
+                .any(|s| s.label == "Applied offset" && s.value == "(0, 0)")
+        );
+        cli.image_auto_align = true;
+        cli.image_offset_search_radius = 6;
+        let aligned = run(&cli).expect("auto-aligned comparison runs");
+        assert!(
+            aligned
+                .report
+                .summary
+                .iter()
+                .any(|s| s.label == "Applied offset" && s.value == "(3, -2)"),
+            "{:?}",
+            aligned.report.summary
+        );
+        assert!(
+            aligned
+                .report
+                .summary
+                .iter()
+                .any(|s| s.label == "Offset alignment" && s.value == "auto (±6 px)")
+        );
+        cli.image_auto_align = false;
+        cli.image_offset_x = 3;
+        cli.image_offset_y = -2;
+        let manual = run(&cli).expect("manual aligned comparison runs");
+        assert!(
+            manual
+                .report
+                .summary
+                .iter()
+                .any(|s| s.label == "Applied offset" && s.value == "(3, -2)")
+        );
+        let png = std::fs::read(&diff_path).expect("diff PNG exported");
+        assert_eq!(&png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+        assert_eq!(u32::from_be_bytes([png[16], png[17], png[18], png[19]]), 15);
+        assert_eq!(u32::from_be_bytes([png[20], png[21], png[22], png[23]]), 14);
+        for source in [&left_path, &right_path] {
+            let original = std::fs::read(source).unwrap();
+            cli.image_diff_out = Some(source.clone());
+            assert!(run(&cli).is_err());
+            assert_eq!(std::fs::read(source).unwrap(), original);
+        }
+        let t1 = dir.join("a.txt");
+        let t2 = dir.join("b.txt");
+        std::fs::write(&t1, "a\n").unwrap();
+        std::fs::write(&t2, "b\n").unwrap();
+        let mut text_cli = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "text",
+            "--image-diff-out",
+            diff_path.to_str().unwrap(),
+            t1.to_str().unwrap(),
+            t2.to_str().unwrap(),
+        ])
+        .unwrap();
+        let err = run(&text_cli)
+            .map(|_| ())
+            .expect_err("text mode with --image-diff-out must fail");
+        assert!(err.to_string().contains("--image-diff-out"), "{err}");
+        text_cli.image_diff_out = None;
+        assert!(!run(&text_cli).unwrap().identical);
+        let _ = std::fs::remove_dir_all(dir);
+    }
     #[test]
     fn version_sort_render_is_stable_and_exposes_json_and_text_forms() {
         let versions = ["1.10.0", "1.2.0", "v1.2.0", "2.0.0-rc.1"]

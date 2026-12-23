@@ -67,7 +67,6 @@ impl Results {
 
 /// Bitmaps decoded for the image viewer, rebuilt lazily when a new comparison
 /// completes (`generation` changes).
-#[derive(Default)]
 pub struct ImageCache {
     pub generation: u64,
     pub left: Option<Bitmap>,
@@ -80,6 +79,54 @@ pub struct ImageCache {
     pub drag_pointer: Option<(f32, f32)>,
     /// Reset the preview scroll offsets on the next frame (new comparison or zoom change).
     pub reset_pan: bool,
+    /// Draft text for the manual X offset field so typing `-` does not snap back to 0.
+    pub offset_x_text: String,
+    pub offset_y_text: String,
+    pub search_radius_text: String,
+    pub pending_diff_png: Option<Vec<u8>>,
+    pub diff_export_message: Option<String>,
+    pub diff_export_error: Option<String>,
+}
+
+impl Default for ImageCache {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            left: None,
+            right: None,
+            diff: None,
+            error: None,
+            zoom: 1.0,
+            drag_pointer: None,
+            reset_pan: false,
+            offset_x_text: "0".to_owned(),
+            offset_y_text: "0".to_owned(),
+            search_radius_text: fcompare_core::DEFAULT_OFFSET_SEARCH_RADIUS.to_string(),
+            pending_diff_png: None,
+            diff_export_message: None,
+            diff_export_error: None,
+        }
+    }
+}
+
+/// Parses a manual pixel offset input; empty input means 0 and values must lie in ±MAX_IMAGE_OFFSET.
+pub fn parse_image_offset_input(value: &str) -> Option<i32> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Some(0);
+    }
+    trimmed.parse::<i32>().ok().filter(|offset| {
+        (-fcompare_core::MAX_IMAGE_OFFSET..=fcompare_core::MAX_IMAGE_OFFSET).contains(offset)
+    })
+}
+
+/// Parses the auto-align search radius (0..=MAX_OFFSET_SEARCH_RADIUS pixels).
+pub fn parse_image_radius_input(value: &str) -> Option<u32> {
+    value
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|radius| *radius <= fcompare_core::MAX_OFFSET_SEARCH_RADIUS)
 }
 
 /// Bitmaps decoded from the first embedded ID3 cover on each side. They are
@@ -3286,6 +3333,72 @@ impl FCompareApp {
         }
     }
 
+    pub fn sync_image_offset_drafts(&mut self) {
+        self.image.offset_x_text = self.session.image.offset_x.to_string();
+        self.image.offset_y_text = self.session.image.offset_y.to_string();
+        self.image.search_radius_text = self.session.image.offset_search_radius.to_string();
+    }
+
+    pub fn start_diff_map_export(&mut self, ui: &mut Ui<'_>, diff: &fcompare_core::RawImage) {
+        self.image.diff_export_message = None;
+        self.image.diff_export_error = None;
+        match diff.to_png_bytes() {
+            Ok(bytes) => {
+                self.image.pending_diff_png = Some(bytes);
+                let dialog = FileDialog::save_file()
+                    .title("导出图像差异图")
+                    .file_name("fcompare-image-diff.png")
+                    .filter("PNG 图像", &["png"]);
+                ui.show_file_dialog("image-diff-save", dialog);
+            }
+            Err(error) => {
+                self.image.diff_export_error = Some(format!("无法编码差异图为 PNG：{error}"));
+            }
+        }
+    }
+
+    fn finish_diff_map_export(&mut self, destination: &Path) {
+        let Some(bytes) = self.image.pending_diff_png.take() else {
+            return;
+        };
+        for source in [&self.left_path, &self.right_path] {
+            if source.trim().is_empty() {
+                continue;
+            }
+            let source_path = Path::new(source);
+            let same = destination == source_path
+                || match (
+                    std::fs::canonicalize(destination),
+                    std::fs::canonicalize(source_path),
+                ) {
+                    (Ok(dest), Ok(src)) => dest == src,
+                    _ => false,
+                };
+            if same {
+                self.image.diff_export_error =
+                    Some("拒绝覆盖源图像；请选择其他目标位置。".to_owned());
+                return;
+            }
+        }
+        match std::fs::write(destination, &bytes) {
+            Ok(()) => {
+                self.image.diff_export_error = None;
+                self.image.diff_export_message = Some(format!(
+                    "已导出差异图 · {} → {}",
+                    theme::human_bytes(bytes.len() as u64),
+                    destination.display()
+                ));
+            }
+            Err(error) => {
+                self.image.diff_export_message = None;
+                self.image.diff_export_error = Some(format!(
+                    "无法导出差异图到 {}：{error}",
+                    destination.display()
+                ));
+            }
+        }
+    }
+
     /// Ask the native Save dialog where to extract one verified archive entry.
     /// Nothing is written until the dialog returns a user-chosen path.
     pub fn open_archive_export(
@@ -3479,6 +3592,7 @@ impl FCompareApp {
         };
         self.tool = Tool::Compare;
         self.session = saved.session;
+        self.sync_image_offset_drafts();
         self.left_path = self
             .session
             .left
@@ -4054,6 +4168,25 @@ impl FCompareApp {
             _ => {}
         }
 
+        match ui.file_dialog_outcome("image-diff-save") {
+            Some(FileDialogOutcome::Chosen(paths)) => {
+                if let Some(path) = paths.first().cloned() {
+                    self.finish_diff_map_export(&path);
+                } else {
+                    self.image.pending_diff_png = None;
+                }
+            }
+            Some(FileDialogOutcome::Cancelled) => {
+                self.image.pending_diff_png = None;
+            }
+            Some(FileDialogOutcome::Unavailable) => {
+                self.image.pending_diff_png = None;
+                self.image.diff_export_error =
+                    Some("无法打开系统保存对话框来导出差异图。".to_owned());
+            }
+            _ => {}
+        }
+
         match ui.file_dialog_outcome("mp3-cover-save") {
             Some(FileDialogOutcome::Chosen(paths)) => {
                 if let Some(path) = paths.first().cloned() {
@@ -4371,6 +4504,32 @@ pub(crate) fn version_ranking_tsv(ranking: &VersionRanking, descending: bool) ->
 mod tests {
     use super::*;
 
+    #[test]
+    fn image_offset_and_radius_inputs_validate_bounds_and_empty_values() {
+        assert_eq!(parse_image_offset_input(""), Some(0));
+        assert_eq!(parse_image_offset_input(" -12 "), Some(-12));
+        assert_eq!(parse_image_offset_input("0"), Some(0));
+        assert_eq!(
+            parse_image_offset_input("2048"),
+            Some(fcompare_core::MAX_IMAGE_OFFSET)
+        );
+        assert_eq!(parse_image_offset_input("-2049"), None);
+        assert_eq!(parse_image_offset_input("abc"), None);
+        assert_eq!(parse_image_offset_input("-"), None);
+
+        assert_eq!(parse_image_radius_input("16"), Some(16));
+        assert_eq!(parse_image_radius_input("0"), Some(0));
+        assert_eq!(
+            parse_image_radius_input("128"),
+            Some(fcompare_core::MAX_OFFSET_SEARCH_RADIUS)
+        );
+        assert_eq!(parse_image_radius_input("129"), None);
+        assert_eq!(parse_image_radius_input(""), None);
+
+        let cache = ImageCache::default();
+        assert_eq!(cache.offset_x_text, "0");
+        assert_eq!(cache.search_radius_text, "16");
+    }
     #[test]
     fn version_list_input_accepts_lines_and_comma_separated_single_row() {
         assert_eq!(

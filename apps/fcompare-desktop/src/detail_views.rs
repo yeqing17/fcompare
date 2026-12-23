@@ -448,10 +448,16 @@ fn ensure_image_cache(app: &mut FCompareApp, comp: &ImageComparison) {
     if app.image.generation == app.generation {
         return;
     }
+    let offset_x_text = app.image.offset_x_text.clone();
+    let offset_y_text = app.image.offset_y_text.clone();
+    let search_radius_text = app.image.search_radius_text.clone();
     let mut cache = ImageCache {
         generation: app.generation,
         zoom: 1.0,
         reset_pan: true,
+        offset_x_text,
+        offset_y_text,
+        search_radius_text,
         ..Default::default()
     };
     cache.left = Bitmap::from_rgba(comp.left.width, comp.left.height, comp.left.rgba.clone());
@@ -711,6 +717,9 @@ pub fn image_view(
     let zoom = app.image.zoom.clamp(0.5, 2.0);
     let mut pending_zoom = None;
     let mut pending_pan: Option<(f32, f32)> = None;
+    let mut export_diff_clicked = false;
+    let diff_export_message = app.image.diff_export_message.clone();
+    let diff_export_error = app.image.diff_export_error.clone();
     let left_bitmap = app.image.left.clone();
     let right_bitmap = app.image.right.clone();
     let diff_bitmap = app.image.diff.clone();
@@ -832,6 +841,9 @@ pub fn image_view(
                 if zoom != 1.0 && ui.button("适合窗口").small().outline().clicked() {
                     pending_zoom = Some(1.0);
                 }
+                if ui.button("导出差异图…").small().outline().clicked() {
+                    export_diff_clicked = true;
+                }
                 if zoom > 1.0 {
                     for (label, dx, dy) in [
                         ("← 左移", -80.0, 0.0),
@@ -880,6 +892,29 @@ pub fn image_view(
                 ))
                 .muted()
                 .text_sm();
+            }
+            if stats.applied_offset_x != 0
+                || stats.applied_offset_y != 0
+                || comp.options.auto_align_offset
+            {
+                ui.text(format!(
+                    "对齐偏移：右图相对左图 ({}, {}){}",
+                    stats.applied_offset_x,
+                    stats.applied_offset_y,
+                    if comp.options.auto_align_offset {
+                        format!("（自动搜索 ±{} px）", comp.options.offset_search_radius)
+                    } else {
+                        "（手动）".to_owned()
+                    }
+                ))
+                .text_sm()
+                .muted();
+            }
+            if let Some(message) = &diff_export_message {
+                ui.text(message.clone()).text_sm().text_color(pal.green);
+            }
+            if let Some(error) = &diff_export_error {
+                ui.text(error.clone()).text_sm().text_color(pal.rose);
             }
             image_panel(
                 ui,
@@ -934,6 +969,9 @@ pub fn image_view(
         app.image.zoom = zoom;
         app.image.reset_pan = true;
         app.image.drag_pointer = None;
+    }
+    if export_diff_clicked {
+        app.start_diff_map_export(ui, &comp.diff);
     }
     app.image.drag_pointer = drag_pointer;
     app.image.reset_pan = false;

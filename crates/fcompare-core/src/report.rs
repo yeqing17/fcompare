@@ -532,6 +532,18 @@ pub fn report_from_image(
         "Diff canvas",
         format!("{} × {}", stats.canvas_width, stats.canvas_height),
     );
+    report.push_stat(
+        "Offset alignment",
+        if comparison.options.auto_align_offset {
+            format!("auto (±{} px)", comparison.options.offset_search_radius)
+        } else {
+            "manual".to_owned()
+        },
+    );
+    report.push_stat(
+        "Applied offset",
+        format!("({}, {})", stats.applied_offset_x, stats.applied_offset_y),
+    );
     let image_file = |metadata: &ImageFileMetadata| {
         let mut text = format!(
             "{} · {} · {} bits/pixel · {} bytes",
