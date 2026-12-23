@@ -10,12 +10,14 @@ use fcompare_core::image_compare::RawImage;
 use fcompare_core::version::{VersionDifference, VersionOrdering};
 use fcompare_core::{
     ConflictChoice, ImageComparison, Mp3Comparison, RowKind, TableComparison, VersionComparison,
-    table_row_tsv,
+    VersionRanking, table_row_tsv,
 };
 
-use crate::app::{FCompareApp, ImageCache, Results, TextEditSide};
+use crate::app::{
+    FCompareApp, ImageCache, Results, TextEditSide, version_ranking_tsv, visible_rank_entries,
+};
 use crate::theme::{self, Palette};
-use crate::views::{apply_view_filter, filter_bar, minor_text_key, navigate, result_header};
+use crate::views::{apply_view_filter, filter_bar, minor_text_key, navigate, pill, result_header};
 
 // -------------------------------------------------------------------------- shared little widgets
 
@@ -1771,6 +1773,238 @@ pub fn version_view(
                 .muted()
                 .text_sm();
         });
+}
+
+fn version_rank_header_row(ui: &mut Ui<'_>, pal: &Palette) {
+    ui.row().w_fill().px(10.0).gap(10.0).children(|ui| {
+        ui.row().w(58.0).children(|ui| {
+            ui.text("名次")
+                .text_sm()
+                .font_semibold()
+                .text_color(pal.muted);
+        });
+        ui.row().w(70.0).children(|ui| {
+            ui.text("原序号")
+                .text_sm()
+                .font_semibold()
+                .text_color(pal.muted);
+        });
+        ui.column().w_fill().children(|ui| {
+            ui.text("版本（输入）")
+                .text_sm()
+                .font_semibold()
+                .text_color(pal.muted);
+        });
+        ui.column().w_fill().children(|ui| {
+            ui.text("规范化")
+                .text_sm()
+                .font_semibold()
+                .text_color(pal.muted);
+        });
+        ui.row().w(52.0).children(|ui| {
+            ui.text("并列")
+                .text_sm()
+                .font_semibold()
+                .text_color(pal.muted);
+        });
+    });
+}
+
+pub fn version_rank_view(
+    ui: &mut Ui<'_>,
+    app: &mut FCompareApp,
+    results: &Results,
+    ranking: &VersionRanking,
+    pal: &Palette,
+) {
+    let distinct_levels = ranking
+        .entries
+        .iter()
+        .filter(|entry| !entry.tied_with_previous)
+        .count();
+    let tied_count = ranking
+        .entries
+        .iter()
+        .filter(|entry| entry.tied_with_previous)
+        .count();
+    let scheme_label = version_scheme_label(ranking.scheme.label());
+
+    let mut descending = app.version_rank_descending;
+    let mut open_report = false;
+    let mut copy_tsv = false;
+    let summary = format!(
+        "{} 个版本 · {} · 方案：{} · {:.1} ms",
+        ranking.len(),
+        if descending {
+            "降序查看"
+        } else {
+            "升序查看"
+        },
+        scheme_label,
+        app.last_ms
+    );
+
+    ui.column()
+        .w_fill()
+        .px(10.0)
+        .py(8.0)
+        .gap(7.0)
+        .bg(pal.surface)
+        .border(1.0, pal.border)
+        .rounded(8.0)
+        .children(|ui| {
+            ui.row()
+                .w_fill()
+                .gap(8.0)
+                .items_center()
+                .justify_between()
+                .children(|ui| {
+                    ui.row().gap(10.0).items_center().children(|ui| {
+                        pill(ui, "批量排序", pal.blue, pal.blue_soft);
+                        ui.text(&summary).muted().text_sm();
+                    });
+                    ui.row().gap(6.0).items_center().children(|ui| {
+                        if ui
+                            .button(if descending {
+                                "切换为升序"
+                            } else {
+                                "切换为降序"
+                            })
+                            .outline()
+                            .small()
+                            .clicked()
+                        {
+                            descending = !descending;
+                        }
+                        if ui.button("复制排名").ghost().small().clicked() {
+                            copy_tsv = true;
+                        }
+                        if ui.button("报告").outline().small().clicked() {
+                            open_report = true;
+                        }
+                    });
+                });
+        });
+
+    let visible = visible_rank_entries(ranking, descending);
+    ui.scroll()
+        .w_fill()
+        .h_fill()
+        .gap(10.0)
+        .scrollbar(Scrollbar::Auto)
+        .children(|ui| {
+            ui.flow().w_fill().gap(8.0).children(|ui| {
+                stat_tile(
+                    ui,
+                    pal,
+                    160.0,
+                    "版本总数",
+                    ranking.len().to_string(),
+                    None,
+                );
+                stat_tile(
+                    ui,
+                    pal,
+                    160.0,
+                    "优先级层级",
+                    distinct_levels.to_string(),
+                    Some(pal.blue),
+                );
+                stat_tile(
+                    ui,
+                    pal,
+                    160.0,
+                    "并列项",
+                    tied_count.to_string(),
+                    if tied_count > 0 {
+                        Some(pal.amber)
+                    } else {
+                        None
+                    },
+                );
+                stat_tile(
+                    ui,
+                    pal,
+                    160.0,
+                    "比较方案",
+                    scheme_label.to_owned(),
+                    Some(pal.green),
+                );
+            });
+
+            ui.column()
+                .w_fill()
+                .py(4.0)
+                .gap(5.0)
+                .rounded(10.0)
+                .bg(pal.surface)
+                .border(1.0, pal.border)
+                .children(|ui| {
+                    version_rank_header_row(ui, pal);
+                    for (index, entry) in visible.iter().enumerate() {
+                        let in_tie = (index > 0 && visible[index - 1].rank == entry.rank)
+                            || (index + 1 < visible.len() && visible[index + 1].rank == entry.rank);
+                        ui.row()
+                            .w_fill()
+                            .px(10.0)
+                            .py(8.0)
+                            .gap(10.0)
+                            .items_center()
+                            .rounded(7.0)
+                            .bg(if in_tie { pal.blue_soft } else { pal.surface })
+                            .children(|ui| {
+                                ui.row().w(58.0).children(|ui| {
+                                    ui.text(entry.rank.to_string())
+                                        .font_bold()
+                                        .mono()
+                                        .text_color(pal.text);
+                                });
+                                ui.row().w(70.0).children(|ui| {
+                                    ui.text(format!("#{}", entry.original_index + 1))
+                                        .mono()
+                                        .text_sm()
+                                        .text_color(pal.muted);
+                                });
+                                ui.column().w_fill().children(|ui| {
+                                    ui.text(&entry.input).mono().selectable().text_color(pal.text);
+                                });
+                                ui.column().w_fill().children(|ui| {
+                                    ui.text(if entry.normalized.is_empty() {
+                                        "—"
+                                    } else {
+                                        &entry.normalized
+                                    })
+                                    .mono()
+                                    .text_sm()
+                                    .text_color(pal.muted)
+                                    .selectable();
+                                });
+                                ui.row().w(52.0).children(|ui| {
+                                    if in_tie {
+                                        ui.text("是").text_sm().font_semibold().text_color(pal.blue);
+                                    } else {
+                                        ui.text("—").text_sm().text_color(pal.muted);
+                                    }
+                                });
+                            });
+                    }
+                });
+
+            ui.text("按版本优先级排列；同优先级的版本保持原始输入先后顺序，采用竞争排名（如 1、2、2、4）。蓝色行表示存在并列；原序号为输入列表中的 1 起始位置。")
+                .muted()
+                .text_sm();
+        });
+
+    if descending != app.version_rank_descending {
+        app.version_rank_descending = descending;
+    }
+    if copy_tsv {
+        ui.copy_text(version_ranking_tsv(ranking, descending));
+        ui.toast("排名结果已复制到剪贴板（制表符分隔）").success();
+    }
+    if open_report {
+        app.open_report_for(ui, results);
+    }
 }
 
 // -------------------------------------------------------------------------- three-way merge

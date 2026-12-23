@@ -208,7 +208,7 @@ fn chip(ui: &mut Ui<'_>, text: &str, pal: &Palette) {
         });
 }
 
-fn pill(ui: &mut Ui<'_>, text: &str, fg: Color, bg: Color) {
+pub(crate) fn pill(ui: &mut Ui<'_>, text: &str, fg: Color, bg: Color) {
     ui.column()
         .px(8.0)
         .py(3.0)
@@ -288,6 +288,9 @@ pub fn welcome(ui: &mut Ui<'_>, app: &mut FCompareApp, pal: &Palette) {
 
 // -------------------------------------------------------------------------- inputs
 
+pub(crate) const VERSION_SORT_SAMPLE: &str =
+    "v1.2.0\n1.10.0\n1.2.0\n2.0.0-rc.1\n1.2.0+build\n1.0.0-beta.2\n1.0.0-beta.11";
+
 pub fn input_card(ui: &mut Ui<'_>, app: &mut FCompareApp, pal: &Palette) {
     let mode = app.session.mode;
     let is_version = mode == CompareMode::Version;
@@ -359,6 +362,27 @@ pub fn input_card(ui: &mut Ui<'_>, app: &mut FCompareApp, pal: &Palette) {
                     }
                 });
 
+            if is_version && app.session.version_sort_mode {
+                ui.column().w_fill().gap(6.0).children(|ui| {
+                    ui.row().w_fill().items_center().justify_between().children(|ui| {
+                        ui.text("版本列表（每行一个版本号）").text_sm().font_semibold();
+                        if ui.button("填入示例").ghost().small().clicked() {
+                            app.session.version_list = VERSION_SORT_SAMPLE.to_owned();
+                            changed = true;
+                        }
+                    });
+                    changed |= ui
+                        .text_input(&mut app.session.version_list)
+                        .placeholder("例如：\n1.10.0\nv1.2.0\n1.2.0\n2.0.0-rc.1\n1.2.0+build")
+                        .mono()
+                        .multiline(5)
+                        .w_fill()
+                        .changed();
+                    ui.text("也可用英文逗号分隔；空行自动忽略。Auto 方案在全部符合 SemVer 时按 SemVer 2.0.0，否则整表回退自然排序。")
+                        .muted()
+                        .text_sm();
+                });
+            } else {
             // Two equal path fields with their own browse buttons.
             ui.row()
                 .w_fill()
@@ -428,6 +452,7 @@ pub fn input_card(ui: &mut Ui<'_>, app: &mut FCompareApp, pal: &Palette) {
                         }
                     });
                 });
+            }
 
             if !recent_to_show.is_empty() {
                 ui.row().w_fill().gap(8.0).items_center().children(|ui| {
@@ -943,6 +968,12 @@ pub fn input_card(ui: &mut Ui<'_>, app: &mut FCompareApp, pal: &Palette) {
                     ui.text("自动识别 SemVer 形式；不符合时回退到自然排序。")
                         .muted()
                         .text_sm();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.session.version_sort_mode,
+                            "多版本批量排序（一次对列表中的多个版本排序）",
+                        )
+                        .changed();
                 }
             }
 
@@ -953,7 +984,13 @@ pub fn input_card(ui: &mut Ui<'_>, app: &mut FCompareApp, pal: &Palette) {
                 .items_center()
                 .justify_between()
                 .children(|ui| {
-                    if ui
+                    let batch_version = is_version && app.session.version_sort_mode;
+                    if batch_version {
+                        if ui.button("清空列表").ghost().small().clicked() {
+                            app.session.version_list.clear();
+                            changed = true;
+                        }
+                    } else if ui
                         .button("交换左右")
                         .icon(IconName::ArrowLeftRight)
                         .ghost()
@@ -964,7 +1001,13 @@ pub fn input_card(ui: &mut Ui<'_>, app: &mut FCompareApp, pal: &Palette) {
                     }
                     ui.row().gap(10.0).items_center().children(|ui| {
                         ui.text("F5").mono().text_sm().muted();
-                        let label = if app.results.is_some() {
+                        let label = if batch_version {
+                            if app.results.is_some() {
+                                "重新排序"
+                            } else {
+                                "开始排序"
+                            }
+                        } else if app.results.is_some() {
                             "重新比较"
                         } else {
                             "开始比较"
@@ -1528,6 +1571,9 @@ pub fn results_view(ui: &mut Ui<'_>, app: &mut FCompareApp, results: &Results, p
             Results::Mp3(comparison) => detail_views::mp3_view(ui, app, results, comparison, pal),
             Results::Version(comparison) => {
                 detail_views::version_view(ui, app, results, comparison, pal)
+            }
+            Results::VersionRank(ranking) => {
+                detail_views::version_rank_view(ui, app, results, ranking, pal)
             }
         });
 }

@@ -159,6 +159,10 @@ pub struct Session {
     pub table: TableCompareOptions,
     pub image: ImageCompareOptions,
     pub version_scheme: VersionScheme,
+    /// Whether Version mode ranks a list of versions instead of comparing two.
+    pub version_sort_mode: bool,
+    /// Raw batch version list (newline separated, or a single comma-separated line).
+    pub version_list: String,
     pub word_wrap: bool,
     /// Kept for backwards compatibility with sessions written before the
     /// five-way [`ViewFilter`] existed.
@@ -185,6 +189,8 @@ impl Default for Session {
             table: TableCompareOptions::default(),
             image: ImageCompareOptions::default(),
             version_scheme: VersionScheme::Auto,
+            version_sort_mode: false,
+            version_list: String::new(),
             word_wrap: true,
             show_only_differences: false,
             view_filter: ViewFilter::All,
@@ -615,6 +621,26 @@ mod tests {
                 .is_ok()
         );
         assert_eq!(library.get("missing"), None);
+    }
+
+    #[test]
+    fn version_batch_session_fields_default_and_round_trip() {
+        let legacy: Session =
+            serde_json::from_str(r#"{"version":1,"mode":"Version","version_scheme":"SemVer"}"#)
+                .unwrap();
+        assert!(!legacy.version_sort_mode);
+        assert!(legacy.version_list.is_empty());
+
+        let batch = Session {
+            mode: CompareMode::Version,
+            version_scheme: VersionScheme::Natural,
+            version_sort_mode: true,
+            version_list: "item10\nItem2\nfile1\n".into(),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&batch).unwrap();
+        let loaded: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded, batch);
     }
 
     #[test]

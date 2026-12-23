@@ -16,12 +16,13 @@ use fcompare_core::{
     ConflictChoice, ImageComparison, Mp3Comparison, PatchStats, RecentFiles, Report, ReportFormat,
     SavedSession, Session, SessionLibrary, SyncActionKind, SyncBackup, SyncBackupRecord,
     SyncDirection, SyncOutcome, SyncPlan, TextBackupRecord, TextComparison, TextTransferDirection,
-    TextWriteBackup, VersionComparison, ViewFilter, apply_sync, apply_sync_with_backups,
-    apply_unified_patch, extract_archive_all, extract_archive_entry, list_sync_backup_records,
-    list_text_backup_records, preview_archive_entry, prune_sync_backups, prune_text_backups,
-    read_text_with_encoding, restore_sync_backup, restore_sync_backup_group, restore_sync_backups,
-    restore_text_backup, sync_backup_prune_candidates, text_backup_prune_candidates, transfer_hunk,
-    validate_sync_plan_targets, write_report, write_text_preserving_encoding_with_backup,
+    TextWriteBackup, VersionComparison, VersionRankEntry, VersionRanking, ViewFilter, apply_sync,
+    apply_sync_with_backups, apply_unified_patch, extract_archive_all, extract_archive_entry,
+    list_sync_backup_records, list_text_backup_records, preview_archive_entry, prune_sync_backups,
+    prune_text_backups, read_text_with_encoding, restore_sync_backup, restore_sync_backup_group,
+    restore_sync_backups, restore_text_backup, sync_backup_prune_candidates, table_row_tsv,
+    text_backup_prune_candidates, transfer_hunk, validate_sync_plan_targets, write_report,
+    write_text_preserving_encoding_with_backup,
 };
 
 use crate::config::{self, ThemeChoice};
@@ -45,6 +46,7 @@ pub enum Results {
     Hex(fcompare_core::HexComparison),
     Mp3(Box<Mp3Comparison>),
     Version(VersionComparison),
+    VersionRank(VersionRanking),
 }
 
 impl Results {
@@ -58,6 +60,7 @@ impl Results {
             Results::Hex(c) => c.is_identical(),
             Results::Mp3(c) => c.is_identical(),
             Results::Version(c) => c.is_equivalent(),
+            Results::VersionRank(r) => r.entries.iter().all(|e| !e.tied_with_previous),
         }
     }
 }
@@ -517,6 +520,8 @@ pub struct FCompareApp {
     pub right_path: String,
     pub version_left: String,
     pub version_right: String,
+    /// Presentation-only direction for the batch version ranking view.
+    pub version_rank_descending: bool,
     pub show_input: bool,
     /// Beyond Compare-style focused workspace: the navigation sidebar can be
     /// folded away so the two comparison panes get the whole window.
@@ -587,6 +592,7 @@ impl FCompareApp {
             right_path,
             version_left: String::new(),
             version_right: String::new(),
+            version_rank_descending: false,
             show_input: true,
             nav_open: true,
             last_ms: 0.0,
@@ -732,6 +738,12 @@ impl FCompareApp {
     fn perform_compare(&self) -> Result<Results, String> {
         let mode = self.session.mode;
         if mode == CompareMode::Version {
+            if self.session.version_sort_mode {
+                let items = parse_version_list_input(&self.session.version_list);
+                let ranking = fcompare_core::rank_versions(&items, self.session.version_scheme)
+                    .map_err(|e| e.to_string())?;
+                return Ok(Results::VersionRank(ranking));
+            }
             let comparison = fcompare_core::compare_versions(
                 &self.version_left,
                 &self.version_right,
@@ -815,6 +827,7 @@ impl FCompareApp {
         match self.perform_compare() {
             Ok(results) => {
                 self.last_ms = started.elapsed().as_secs_f64() * 1000.0;
+                self.version_rank_descending = false;
                 let had_results = self.results.is_some();
                 if mode != CompareMode::Version {
                     let left = PathBuf::from(self.left_path.trim());
@@ -917,6 +930,7 @@ impl FCompareApp {
             Results::Version(c) => {
                 fcompare_core::report_from_version(&c.left_text, &c.right_text, c)
             }
+            Results::VersionRank(ranking) => fcompare_core::report_from_version_ranking(ranking),
         }
     }
 
@@ -4276,9 +4290,127 @@ impl App for FCompareApp {
     }
 }
 
+/// Parses the desktop batch-version textarea: one version per line (blank lines
+/// ignored), or a single comma-separated line when pasted onto one row. Spaces
+/// inside a version label are preserved for Natural ordering.
+pub(crate) fn parse_version_list_input(input: &str) -> Vec<String> {
+    let lines: Vec<String> = input
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if lines.len() == 1 && lines[0].contains(',') {
+        return lines[0]
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
+    lines
+}
+
+/// Returns ranking entries in display order. Descending keeps precedence groups
+/// intact (and original input order inside ties) while presenting larger
+/// precedence groups first.
+pub(crate) fn visible_rank_entries(
+    ranking: &VersionRanking,
+    descending: bool,
+) -> Vec<VersionRankEntry> {
+    if !descending {
+        return ranking.entries.clone();
+    }
+    let mut groups: Vec<Vec<VersionRankEntry>> = Vec::new();
+    for entry in &ranking.entries {
+        if let Some(group) = groups.last_mut()
+            && group[0].rank == entry.rank
+        {
+            group.push(entry.clone());
+            continue;
+        }
+        groups.push(vec![entry.clone()]);
+    }
+    let mut visible = Vec::with_capacity(ranking.entries.len());
+    for group in groups.into_iter().rev() {
+        for (index, mut entry) in group.into_iter().enumerate() {
+            entry.tied_with_previous = index > 0;
+            visible.push(entry);
+        }
+    }
+    visible
+}
+
+/// Formats a ranking as tab-separated text for clipboard export.
+pub(crate) fn version_ranking_tsv(ranking: &VersionRanking, descending: bool) -> String {
+    let mut lines = vec![table_row_tsv(&[
+        "名次".to_owned(),
+        "原序号".to_owned(),
+        "版本".to_owned(),
+        "规范化".to_owned(),
+        "与上一项并列".to_owned(),
+    ])];
+    for entry in visible_rank_entries(ranking, descending) {
+        lines.push(table_row_tsv(&[
+            entry.rank.to_string(),
+            (entry.original_index + 1).to_string(),
+            entry.input,
+            entry.normalized,
+            if entry.tied_with_previous {
+                "是"
+            } else {
+                "否"
+            }
+            .to_owned(),
+        ]));
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_list_input_accepts_lines_and_comma_separated_single_row() {
+        assert_eq!(
+            parse_version_list_input(" 1.10.0 \r\n\n v1.2.0\napp 2.1 \n"),
+            vec!["1.10.0", "v1.2.0", "app 2.1"]
+        );
+        assert_eq!(
+            parse_version_list_input("1.10.0, 1.2.0 ,2.0.0-rc.1,,"),
+            vec!["1.10.0", "1.2.0", "2.0.0-rc.1"]
+        );
+        assert!(parse_version_list_input("\n  \n").is_empty());
+    }
+
+    #[test]
+    fn visible_rank_entries_keeps_tie_groups_intact_when_descending() {
+        let versions = ["v1.2.0", "1.10.0", "1.2.0", "2.0.0-rc.1", "1.2.0+build"];
+        let ranking =
+            fcompare_core::rank_versions(&versions, fcompare_core::VersionScheme::SemVer).unwrap();
+        let ascending = visible_rank_entries(&ranking, false);
+        assert_eq!(ascending[0].input, "v1.2.0");
+        assert_eq!(ascending[4].rank, 5);
+
+        let descending = visible_rank_entries(&ranking, true);
+        let order: Vec<&str> = descending.iter().map(|e| e.input.as_str()).collect();
+        assert_eq!(
+            order,
+            vec!["2.0.0-rc.1", "1.10.0", "v1.2.0", "1.2.0", "1.2.0+build"]
+        );
+        let tied: Vec<bool> = descending.iter().map(|e| e.tied_with_previous).collect();
+        assert_eq!(tied, vec![false, false, false, true, true]);
+        let ranks: Vec<usize> = descending.iter().map(|e| e.rank).collect();
+        assert_eq!(ranks, vec![5, 4, 1, 1, 1]);
+
+        let tsv = version_ranking_tsv(&ranking, true);
+        let tsv_lines: Vec<&str> = tsv.lines().collect();
+        assert_eq!(tsv_lines.len(), 6);
+        assert!(tsv_lines[0].starts_with("名次\t原序号\t版本"));
+        assert!(tsv_lines[1].starts_with("5\t4\t2.0.0-rc.1\t"));
+        assert!(tsv_lines[4].ends_with("\t是"));
+    }
 
     #[test]
     fn merge_state_requires_a_choice_for_every_conflict() {
