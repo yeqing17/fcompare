@@ -31,6 +31,7 @@ pub mod patch;
 pub mod report;
 pub mod session;
 pub mod sync;
+pub mod syntax;
 pub mod table;
 pub mod text;
 pub mod version;
@@ -75,6 +76,9 @@ pub use sync::{
     apply_sync_with_backup, apply_sync_with_backups, list_sync_backup_records, plan_sync,
     prune_sync_backups, restore_sync_backup, restore_sync_backup_group, restore_sync_backups,
     sync_backup_prune_candidates, validate_sync_plan_targets,
+};
+pub use syntax::{
+    SyntaxLanguage, SyntaxToken, TokenKind, highlight_line, token_color_hex, tokens_in_range,
 };
 pub use table::{
     TableCompareOptions, TableComparison, compare_delimited, compare_table_files, guess_delimiter,

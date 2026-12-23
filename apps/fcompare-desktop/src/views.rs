@@ -1839,6 +1839,38 @@ pub(crate) fn text_view(
             open_text_history = true;
         }
     });
+    let mut syntax_enabled = app.session.syntax_highlight;
+    let mut syntax_spec = app.session.syntax_language.clone();
+    let mut syntax_pref_changed = false;
+    ui.row().w_fill().gap(10.0).items_center().children(|ui| {
+        if ui.checkbox(&mut syntax_enabled, "语法高亮").changed() {
+            syntax_pref_changed = true;
+        }
+        if syntax_enabled {
+            ui.text("语言").muted().text_sm();
+            let mut options: Vec<(String, &'static str)> =
+                vec![("auto".to_owned(), "自动（按扩展名）")];
+            for l in fcompare_core::SyntaxLanguage::ALL {
+                options.push((l.name().to_owned(), l.label()));
+            }
+            if ui.select(&mut syntax_spec, &options).changed() {
+                syntax_pref_changed = true;
+            }
+            let resolved = fcompare_core::SyntaxLanguage::resolve_setting(
+                &syntax_spec,
+                &app.left_path,
+                &app.right_path,
+            );
+            ui.text(format!("当前：{}", resolved.label()))
+                .muted()
+                .text_sm();
+        }
+    });
+    if syntax_pref_changed {
+        app.session.syntax_highlight = syntax_enabled;
+        app.session.syntax_language = syntax_spec;
+        app.persist_session();
+    }
     if let Some(side) = edit_side {
         app.open_text_draft(ui, side);
     }
@@ -1991,6 +2023,13 @@ pub(crate) fn text_view(
     }
 
     let dark = ui.theme().is_dark();
+    let syntax_lang = app.session.syntax_highlight.then(|| {
+        fcompare_core::SyntaxLanguage::resolve_setting(
+            &app.session.syntax_language,
+            &app.left_path,
+            &app.right_path,
+        )
+    });
     let selected_now = app.selected;
     let mut clicked: Option<usize> = None;
     let response = ui
@@ -2012,7 +2051,7 @@ pub(crate) fn text_view(
                 .canvas(Sizing::FILL, TEXT_ROW_HEIGHT)
                 .focusable()
                 .aria_label(label)
-                .paint(|painter| paint_text_row(painter, row, selected, dark, pal));
+                .paint(|painter| paint_text_row(painter, row, selected, dark, pal, syntax_lang));
             if hit.clicked() {
                 clicked = Some(visible_index);
             }
@@ -2094,8 +2133,9 @@ fn paint_text_row(
     painter: &mut Painter<'_>,
     row: &TextRow,
     selected: bool,
-    _dark: bool,
+    dark: bool,
     pal: &Palette,
+    syntax_lang: Option<fcompare_core::SyntaxLanguage>,
 ) {
     let (width, height) = painter.size();
     if width < 80.0 || height <= 1.0 {
@@ -2192,7 +2232,28 @@ fn paint_text_row(
         let max_width = (lane_width - number_width - 10.0).max(0.0);
         let color = base_text_color(kind, left_lane, pal);
         let has_segments = kind == RowKind::Changed && !segments.is_empty();
-        if has_segments {
+        let line_tokens = syntax_lang
+            .filter(|l| *l != fcompare_core::SyntaxLanguage::PlainText)
+            .map(|l| fcompare_core::highlight_line(text, l));
+        if let Some(tokens) = line_tokens.as_deref().filter(|_| !selected) {
+            draw_highlighted_line(
+                painter,
+                text_font,
+                text,
+                tokens,
+                segments,
+                kind,
+                text_x,
+                text_y,
+                max_width,
+                color,
+                pal.changed_segment_text,
+                pal.changed_segment,
+                band_y,
+                height,
+                dark,
+            );
+        } else if has_segments {
             draw_segments(
                 painter,
                 text_font,
@@ -2224,6 +2285,92 @@ fn paint_text_row(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_highlighted_line(
+    painter: &mut Painter<'_>,
+    font: Font,
+    line: &str,
+    tokens: &[fcompare_core::SyntaxToken],
+    segments: &[Segment],
+    kind: RowKind,
+    start_x: f32,
+    y: f32,
+    max_width: f32,
+    base_color: Color,
+    changed_color: Color,
+    band_color: Color,
+    band_y: f32,
+    row_height: f32,
+    dark: bool,
+) {
+    if max_width <= 4.0 || line.is_empty() {
+        return;
+    }
+    let mut ranges: Vec<(usize, usize, bool)> = Vec::new();
+    if kind == RowKind::Changed && !segments.is_empty() {
+        let mut offset = 0_usize;
+        for seg in segments {
+            let next = offset + seg.text.len();
+            if !seg.text.is_empty() {
+                ranges.push((offset, next, seg.changed));
+            }
+            offset = next;
+        }
+    }
+    if ranges.is_empty() {
+        ranges.push((0, line.len(), false));
+    }
+
+    let band_height = (row_height - 7.0).max(8.0);
+    let right_edge = start_x + max_width;
+    let mut spans: Vec<(f32, f32, usize, usize, bool)> = Vec::with_capacity(ranges.len());
+    let mut x = start_x;
+    for (s, e, changed) in ranges {
+        let Some(piece) = line.get(s..e) else {
+            continue;
+        };
+        let expanded = expand_tabs(piece);
+        let width = painter.measure(font, &expanded);
+        if changed && x < right_edge {
+            let band_w = (width + 2.0).min((right_edge - x).max(0.0));
+            painter.rounded(
+                Rect::new(x - 1.0, band_y, band_w, band_height),
+                3.0,
+                band_color,
+            );
+        }
+        spans.push((x, width, s, e, changed));
+        x += width;
+        if x >= right_edge {
+            break;
+        }
+    }
+
+    for (span_x, _span_w, s, e, changed) in spans {
+        let mut piece_x = span_x;
+        for (a, b, token_kind) in fcompare_core::tokens_in_range(line, tokens, s, e) {
+            if piece_x >= right_edge {
+                return;
+            }
+            let remaining = right_edge - piece_x;
+            if remaining <= 4.0 {
+                return;
+            }
+            let Some(slice) = line.get(a..b) else {
+                continue;
+            };
+            if slice.is_empty() {
+                continue;
+            }
+            let expanded = expand_tabs(slice);
+            let color = fcompare_core::token_color_hex(token_kind, dark)
+                .map(Color::hex)
+                .unwrap_or(if changed { changed_color } else { base_color });
+            draw_clipped_text(painter, font, &expanded, piece_x, y, remaining, color);
+            piece_x += painter.measure(font, &expanded);
+        }
+    }
+}
 fn draw_clipped_text(
     painter: &mut Painter<'_>,
     font: Font,

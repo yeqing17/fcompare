@@ -175,6 +175,10 @@ pub struct Session {
     /// Whether the result-view query is interpreted as a case-insensitive
     /// regular expression instead of a plain substring.
     pub filter_regex: bool,
+    /// Whether syntax highlighting is shown in the text result view.
+    pub syntax_highlight: bool,
+    /// `"auto"` (infer from file extension) or a language name/alias.
+    pub syntax_language: String,
 }
 
 impl Default for Session {
@@ -196,6 +200,8 @@ impl Default for Session {
             view_filter: ViewFilter::All,
             context_lines: 2,
             filter_regex: false,
+            syntax_highlight: true,
+            syntax_language: String::from("auto"),
         }
     }
 }
@@ -641,6 +647,22 @@ mod tests {
         let json = serde_json::to_string(&batch).unwrap();
         let loaded: Session = serde_json::from_str(&json).unwrap();
         assert_eq!(loaded, batch);
+    }
+
+    #[test]
+    fn syntax_highlight_session_fields_default_and_round_trip() {
+        let legacy: Session = serde_json::from_str(r#"{"version":1,"mode":"Text"}"#).unwrap();
+        assert!(legacy.syntax_highlight);
+        assert_eq!(legacy.syntax_language, "auto");
+
+        let custom = Session {
+            syntax_highlight: false,
+            syntax_language: "python".into(),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&custom).unwrap();
+        let loaded: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded, custom);
     }
 
     #[test]
