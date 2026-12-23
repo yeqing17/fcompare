@@ -84,6 +84,9 @@ pub struct ImageCache {
     pub offset_y_text: String,
     pub search_radius_text: String,
     pub pending_diff_png: Option<Vec<u8>>,
+    pub export_format: fcompare_core::ImageExportFormat,
+    pub crop_text: String,
+    pub pending_export_label: String,
     pub diff_export_message: Option<String>,
     pub diff_export_error: Option<String>,
 }
@@ -103,10 +106,63 @@ impl Default for ImageCache {
             offset_y_text: "0".to_owned(),
             search_radius_text: fcompare_core::DEFAULT_OFFSET_SEARCH_RADIUS.to_string(),
             pending_diff_png: None,
+            export_format: fcompare_core::ImageExportFormat::Png,
+            crop_text: String::new(),
+            pending_export_label: "差异图".to_owned(),
             diff_export_message: None,
             diff_export_error: None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageExportSide {
+    Left,
+    Right,
+    Diff,
+}
+
+pub fn default_image_export_filename(
+    side: ImageExportSide,
+    format: fcompare_core::ImageExportFormat,
+) -> String {
+    let stem = match side {
+        ImageExportSide::Left => "fcompare-image-left",
+        ImageExportSide::Right => "fcompare-image-right",
+        ImageExportSide::Diff => "fcompare-image-diff",
+    };
+    format!("{stem}.{}", format.extension())
+}
+
+/// Encodes one of the three aligned images (left, right or diff overlay) with an
+/// optional crop spec (`X,Y,W,H`, empty = full aligned canvas).
+pub fn encode_image_export(
+    comparison: &fcompare_core::ImageComparison,
+    side: ImageExportSide,
+    crop_text: &str,
+    format: fcompare_core::ImageExportFormat,
+) -> std::result::Result<(Vec<u8>, String), String> {
+    let trimmed = crop_text.trim();
+    let crop = if trimmed.is_empty() {
+        None
+    } else {
+        Some(fcompare_core::parse_image_crop(trimmed).map_err(|e| e.to_string())?)
+    };
+    if let Some(crop) = crop {
+        crop.validate(
+            comparison.stats.canvas_width,
+            comparison.stats.canvas_height,
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    let (image, label) = match side {
+        ImageExportSide::Left => (comparison.aligned(false), "左侧对齐图"),
+        ImageExportSide::Right => (comparison.aligned(true), "右侧对齐图"),
+        ImageExportSide::Diff => (comparison.diff.clone(), "差异叠加图"),
+    };
+    fcompare_core::render_export_image(&image, crop, format)
+        .map(|bytes| (bytes, label.to_owned()))
+        .map_err(|e| e.to_string())
 }
 
 /// Parses a manual pixel offset input; empty input means 0 and values must lie in ±MAX_IMAGE_OFFSET.
@@ -3356,20 +3412,27 @@ impl FCompareApp {
         self.image.search_radius_text = self.session.image.offset_search_radius.to_string();
     }
 
-    pub fn start_diff_map_export(&mut self, ui: &mut Ui<'_>, diff: &fcompare_core::RawImage) {
+    pub fn start_image_export(
+        &mut self,
+        ui: &mut Ui<'_>,
+        side: ImageExportSide,
+        comparison: &fcompare_core::ImageComparison,
+    ) {
         self.image.diff_export_message = None;
         self.image.diff_export_error = None;
-        match diff.to_png_bytes() {
-            Ok(bytes) => {
+        let format = self.image.export_format;
+        match encode_image_export(comparison, side, &self.image.crop_text, format) {
+            Ok((bytes, label)) => {
                 self.image.pending_diff_png = Some(bytes);
+                self.image.pending_export_label = label.clone();
                 let dialog = FileDialog::save_file()
-                    .title("导出图像差异图")
-                    .file_name("fcompare-image-diff.png")
-                    .filter("PNG 图像", &["png"]);
+                    .title(format!("导出{label}"))
+                    .file_name(default_image_export_filename(side, format))
+                    .filter(format!("{} 图像", format.label()), &[format.extension()]);
                 ui.show_file_dialog("image-diff-save", dialog);
             }
             Err(error) => {
-                self.image.diff_export_error = Some(format!("无法编码差异图为 PNG：{error}"));
+                self.image.diff_export_error = Some(format!("无法导出图像：{error}"));
             }
         }
     }
@@ -3401,7 +3464,8 @@ impl FCompareApp {
             Ok(()) => {
                 self.image.diff_export_error = None;
                 self.image.diff_export_message = Some(format!(
-                    "已导出差异图 · {} → {}",
+                    "已导出{} · {} → {}",
+                    self.image.pending_export_label,
                     theme::human_bytes(bytes.len() as u64),
                     destination.display()
                 ));
@@ -3409,7 +3473,8 @@ impl FCompareApp {
             Err(error) => {
                 self.image.diff_export_message = None;
                 self.image.diff_export_error = Some(format!(
-                    "无法导出差异图到 {}：{error}",
+                    "无法导出{}到 {}：{error}",
+                    self.image.pending_export_label,
                     destination.display()
                 ));
             }
@@ -4200,8 +4265,10 @@ impl FCompareApp {
             }
             Some(FileDialogOutcome::Unavailable) => {
                 self.image.pending_diff_png = None;
-                self.image.diff_export_error =
-                    Some("无法打开系统保存对话框来导出差异图。".to_owned());
+                self.image.diff_export_error = Some(format!(
+                    "无法打开系统保存对话框来导出{}。",
+                    self.image.pending_export_label
+                ));
             }
             _ => {}
         }
@@ -4573,6 +4640,62 @@ mod tests {
             vec!["1.10.0", "1.2.0", "2.0.0-rc.1"]
         );
         assert!(parse_version_list_input("\n  \n").is_empty());
+    }
+
+    #[test]
+    fn image_export_left_right_diff_crop_and_formats_encode_expected_outputs() {
+        use fcompare_core::{ImageCompareOptions, ImageExportFormat};
+        let left = fcompare_core::RawImage::new(6, 4, vec![255; 6 * 4 * 4]);
+        let right = fcompare_core::RawImage::new(6, 4, vec![128; 6 * 4 * 4]);
+        let comp = fcompare_core::image_compare::compare_raw_images(
+            &left,
+            &right,
+            &ImageCompareOptions::default().with_offset(2, 0),
+        );
+        assert_eq!((comp.stats.canvas_width, comp.stats.canvas_height), (8, 4));
+
+        for (side, expected_name_part) in [
+            (ImageExportSide::Left, "image-left"),
+            (ImageExportSide::Right, "image-right"),
+            (ImageExportSide::Diff, "image-diff"),
+        ] {
+            let (bytes, label) =
+                encode_image_export(&comp, side, " 2,1,3,2 ", ImageExportFormat::Png)
+                    .expect("cropped PNG export succeeds");
+            assert_eq!(&bytes[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+            assert_eq!(
+                u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]),
+                3
+            );
+            assert_eq!(
+                u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]),
+                2
+            );
+            assert!(!label.is_empty());
+            let name = default_image_export_filename(side, ImageExportFormat::Jpeg);
+            assert!(name.contains(expected_name_part), "{name}");
+            assert!(name.ends_with(".jpg"), "{name}");
+        }
+
+        let (webp, _) =
+            encode_image_export(&comp, ImageExportSide::Diff, "", ImageExportFormat::WebP).unwrap();
+        assert_eq!(&webp[..4], b"RIFF");
+        let (jpg, _) =
+            encode_image_export(&comp, ImageExportSide::Left, "", ImageExportFormat::Jpeg).unwrap();
+        assert_eq!(&jpg[..3], &[0xFF, 0xD8, 0xFF]);
+
+        for bad_crop in ["bad", "0,0,0,2", "6,0,4,2", "0,3,2,2"] {
+            assert!(
+                encode_image_export(
+                    &comp,
+                    ImageExportSide::Left,
+                    bad_crop,
+                    ImageExportFormat::Png
+                )
+                .is_err(),
+                "crop {bad_crop} should fail"
+            );
+        }
     }
 
     #[test]

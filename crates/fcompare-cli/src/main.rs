@@ -368,9 +368,21 @@ struct Cli {
     /// Image: search radius in pixels for --image-auto-align (0..=128)
     #[arg(long, value_name = "PX", default_value_t = fcompare_core::DEFAULT_OFFSET_SEARCH_RADIUS)]
     image_offset_search_radius: u32,
-    /// Image: also write the colour-highlighted difference map PNG to this path
+    /// Image: also write the colour-highlighted difference map to this path (PNG unless --image-format or another supported extension overrides it)
     #[arg(long, value_name = "PATH")]
     image_diff_out: Option<PathBuf>,
+    /// Image: write the aligned (and optionally cropped) left image to this path
+    #[arg(long, value_name = "PATH")]
+    image_left_out: Option<PathBuf>,
+    /// Image: write the aligned (and optionally cropped) right image to this path
+    #[arg(long, value_name = "PATH")]
+    image_right_out: Option<PathBuf>,
+    /// Image: export format for image outputs (overrides output file extension): png, jpeg, bmp, webp
+    #[arg(long, value_name = "FORMAT")]
+    image_format: Option<String>,
+    /// Image: crop exported images to X,Y,WIDTH,HEIGHT (0-based pixel origin on the aligned canvas)
+    #[arg(long, value_name = "X,Y,W,H")]
+    image_crop: Option<String>,
     /// Version: auto, semver or natural
     #[arg(long, default_value = "auto")]
     version_scheme: String,
@@ -593,6 +605,133 @@ fn parse_report_format(cli: &Cli) -> Result<Option<ReportFormat>> {
     }
 }
 
+fn same_image_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn export_one_image(
+    path: &Path,
+    explicit_format: Option<fcompare_core::ImageExportFormat>,
+    crop: Option<fcompare_core::ImageCrop>,
+    image: &fcompare_core::RawImage,
+    left_path: &Path,
+    right_path: &Path,
+) -> Result<()> {
+    if same_image_path(path, left_path) || same_image_path(path, right_path) {
+        return Err(Error::Message(
+            "image export paths must differ from the left and right input images".to_owned(),
+        ));
+    }
+    let format = match explicit_format.or_else(|| fcompare_core::ImageExportFormat::from_path(path))
+    {
+        Some(format) => format,
+        None => {
+            return Err(Error::Message(format!(
+                "cannot infer image format from output path \"{}\"; use .png, .jpg, .bmp or .webp extension or pass --image-format",
+                path.display()
+            )));
+        }
+    };
+    let bytes = fcompare_core::render_export_image(image, crop, format)?;
+    std::fs::write(path, &bytes).map_err(|source| Error::Io {
+        path: Some(path.to_path_buf()),
+        source,
+    })?;
+    eprintln!(
+        "fcompare: image written to {} ({} format, {} bytes)",
+        path.display(),
+        format.label(),
+        bytes.len()
+    );
+    Ok(())
+}
+
+fn export_image_outputs(
+    cli: &Cli,
+    left_path: &Path,
+    right_path: &Path,
+    comparison: &fcompare_core::ImageComparison,
+    explicit_format: Option<fcompare_core::ImageExportFormat>,
+    crop: Option<fcompare_core::ImageCrop>,
+) -> Result<()> {
+    // Validate all target paths (source overwrite + collisions + format + crop bounds)
+    // before writing any file so partial exports never overwrite one output with another.
+    let targets: Vec<(&str, &PathBuf)> = [
+        ("--image-diff-out", cli.image_diff_out.as_ref()),
+        ("--image-left-out", cli.image_left_out.as_ref()),
+        ("--image-right-out", cli.image_right_out.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(flag, path)| path.map(|p| (flag, p)))
+    .collect();
+    for (index, (flag_a, path_a)) in targets.iter().enumerate() {
+        if same_image_path(path_a, left_path) || same_image_path(path_a, right_path) {
+            return Err(Error::Message(format!(
+                "{flag_a} must differ from the left and right input images"
+            )));
+        }
+        if explicit_format.is_none()
+            && fcompare_core::ImageExportFormat::from_path(path_a).is_none()
+        {
+            return Err(Error::Message(format!(
+                "cannot infer image format from {flag_a} \"{}\"; use .png, .jpg, .bmp or .webp extension or pass --image-format",
+                path_a.display()
+            )));
+        }
+        for (flag_b, path_b) in targets.iter().skip(index + 1) {
+            if same_image_path(path_a, path_b) {
+                return Err(Error::Message(format!(
+                    "{flag_a} and {flag_b} must point to different files"
+                )));
+            }
+        }
+    }
+    if let Some(crop) = crop {
+        crop.validate(
+            comparison.stats.canvas_width,
+            comparison.stats.canvas_height,
+        )?;
+    }
+    if let Some(path) = &cli.image_diff_out {
+        export_one_image(
+            path,
+            explicit_format,
+            crop,
+            &comparison.diff,
+            left_path,
+            right_path,
+        )?;
+    }
+    if let Some(path) = &cli.image_left_out {
+        export_one_image(
+            path,
+            explicit_format,
+            crop,
+            &comparison.aligned(false),
+            left_path,
+            right_path,
+        )?;
+    }
+    if let Some(path) = &cli.image_right_out {
+        export_one_image(
+            path,
+            explicit_format,
+            crop,
+            &comparison.aligned(true),
+            left_path,
+            right_path,
+        )?;
+    }
+    Ok(())
+}
+
 fn text_options(cli: &Cli) -> TextCompareOptions {
     TextCompareOptions {
         ignore_case: cli.ignore_case,
@@ -675,6 +814,33 @@ fn run(cli: &Cli) -> Result<Outcome> {
             "--image-diff-out is only available for image comparisons".to_owned(),
         ));
     }
+    let has_image_export_extra = cli.image_left_out.is_some()
+        || cli.image_right_out.is_some()
+        || cli.image_format.is_some()
+        || cli.image_crop.is_some();
+    if has_image_export_extra && mode != CompareMode::Image {
+        return Err(Error::Message(
+            "--image-left-out, --image-right-out, --image-format and --image-crop are only available for image comparisons"
+                .to_owned(),
+        ));
+    }
+    let explicit_image_format = cli
+        .image_format
+        .as_deref()
+        .map(|name| {
+            fcompare_core::ImageExportFormat::from_name(name).ok_or_else(|| {
+                Error::Message(format!(
+                    "invalid --image-format \"{name}\": expected png, jpeg, bmp or webp"
+                ))
+            })
+        })
+        .transpose()?;
+    let image_crop = cli
+        .image_crop
+        .as_deref()
+        .map(fcompare_core::parse_image_crop)
+        .transpose()
+        .map_err(|error| Error::Message(error.to_string()))?;
     if cli.text_encoding.is_some() && !matches!(mode, CompareMode::Text | CompareMode::Folder) {
         return Err(Error::Message(
             "--text-encoding is only valid for text and folder comparisons".to_owned(),
@@ -816,29 +982,14 @@ fn run(cli: &Cli) -> Result<Outcome> {
                 offset_search_radius: cli.image_offset_search_radius,
             };
             let comparison = compare_images(left_path, right_path, &options)?;
-            if let Some(path) = &cli.image_diff_out {
-                let overwrites_input = |input: &Path| {
-                    path == input
-                        || (path.exists()
-                            && std::fs::canonicalize(path).ok()
-                                == std::fs::canonicalize(input).ok())
-                };
-                if overwrites_input(left_path) || overwrites_input(right_path) {
-                    return Err(Error::Message(
-                        "--image-diff-out must differ from the left and right input images"
-                            .to_owned(),
-                    ));
-                }
-                let png = comparison.diff.to_png_bytes()?;
-                std::fs::write(path, png).map_err(|source| Error::Io {
-                    path: Some(path.clone()),
-                    source,
-                })?;
-                eprintln!(
-                    "fcompare: image difference map written to {}",
-                    path.display()
-                );
-            }
+            export_image_outputs(
+                cli,
+                left_path,
+                right_path,
+                &comparison,
+                explicit_image_format,
+                image_crop,
+            )?;
             let report = report_from_image(left, right, &comparison);
             Ok(Outcome {
                 identical: comparison.is_identical(),
@@ -2093,6 +2244,126 @@ mod tests {
         assert!(cli.image_auto_align);
         assert_eq!(cli.image_offset_search_radius, 40);
         assert_eq!(cli.image_diff_out.as_deref(), Some(Path::new("out.png")));
+        assert!(cli.image_left_out.is_none() && cli.image_right_out.is_none());
+        assert!(cli.image_format.is_none() && cli.image_crop.is_none());
+    }
+
+    #[test]
+    fn image_export_left_right_crop_and_formats_work_end_to_end() {
+        let dir = scratch_dir("image-export");
+        let left_path = dir.join("left.png");
+        let right_path = dir.join("right.png");
+        let left_img = fcompare_core::RawImage::new(6, 4, vec![255; 6 * 4 * 4]);
+        let mut right_bytes = vec![120_u8; 6 * 4 * 4];
+        for i in (3..right_bytes.len()).step_by(4) {
+            right_bytes[i] = 255;
+        }
+        std::fs::write(&left_path, left_img.to_png_bytes().unwrap()).unwrap();
+        std::fs::write(
+            &right_path,
+            fcompare_core::RawImage::new(6, 4, right_bytes)
+                .to_png_bytes()
+                .unwrap(),
+        )
+        .unwrap();
+
+        let jpg = dir.join("left.jpg");
+        let bmp = dir.join("right.bmp");
+        let webp = dir.join("diff.webp");
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "image",
+            "--image-offset-x",
+            "2",
+            "--image-crop",
+            "1,1,3,2",
+            "--image-left-out",
+            jpg.to_str().unwrap(),
+            "--image-right-out",
+            bmp.to_str().unwrap(),
+            "--image-diff-out",
+            webp.to_str().unwrap(),
+            left_path.to_str().unwrap(),
+            right_path.to_str().unwrap(),
+        ])
+        .unwrap();
+        let outcome = run(&cli).expect("left/right/diff exports run");
+        assert!(!outcome.identical);
+        for (path, is_jpeg) in [(&jpg, true), (&bmp, false)] {
+            let bytes = std::fs::read(path).unwrap();
+            if is_jpeg {
+                assert_eq!(&bytes[..3], &[0xFF, 0xD8, 0xFF], "JPEG magic");
+                assert!(bytes.len() > 100);
+            } else {
+                assert_eq!(&bytes[..2], b"BM", "BMP magic");
+                assert_eq!(
+                    u32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]),
+                    3
+                );
+                assert_eq!(
+                    u32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]),
+                    2
+                );
+            }
+        }
+        let webp_bytes = std::fs::read(&webp).unwrap();
+        assert_eq!(&webp_bytes[..4], b"RIFF", "WebP RIFF header");
+        assert_eq!(&webp_bytes[8..12], b"WEBP", "WebP signature");
+
+        // Unknown extension without --image-format fails cleanly and writes nothing partial.
+        let unknown = dir.join("out.unknownext");
+        let collided = dir.join("same.png");
+        let mut bad = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "image",
+            "--image-left-out",
+            collided.to_str().unwrap(),
+            "--image-diff-out",
+            unknown.to_str().unwrap(),
+            left_path.to_str().unwrap(),
+            right_path.to_str().unwrap(),
+        ])
+        .unwrap();
+        assert!(run(&bad).is_err());
+        assert!(!collided.exists(), "partial output must not be written");
+
+        // Same target path collision and out-of-canvas crop also fail without overwriting inputs.
+        bad.image_diff_out = Some(collided.clone());
+        let err = run(&bad).map(|_| ()).unwrap_err().to_string();
+        assert!(err.contains("different files"), "{err}");
+        bad.image_diff_out = None;
+        bad.image_crop = Some("4,0,5,2".to_owned());
+        let err = run(&bad).map(|_| ()).unwrap_err().to_string();
+        assert!(err.contains("exceeds the aligned canvas"), "{err}");
+        bad.image_crop = None;
+        bad.image_left_out = Some(left_path.clone());
+        assert!(run(&bad).is_err());
+
+        // Explicit --image-format webp works even with .bin extension; non-image mode rejects flags.
+        let forced = dir.join("forced.bin");
+        bad.image_left_out = Some(forced.clone());
+        bad.image_format = Some("webp".to_owned());
+        assert!(run(&bad).is_ok());
+        assert_eq!(&std::fs::read(&forced).unwrap()[..4], b"RIFF");
+
+        let t1 = dir.join("a.txt");
+        let t2 = dir.join("b.txt");
+        std::fs::write(&t1, "a\n").unwrap();
+        std::fs::write(&t2, "b\n").unwrap();
+        let text_cli = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "text",
+            "--image-left-out",
+            forced.to_str().unwrap(),
+            t1.to_str().unwrap(),
+            t2.to_str().unwrap(),
+        ])
+        .unwrap();
+        assert!(run(&text_cli).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
     #[test]
     fn image_offset_alignment_and_diff_export_work_end_to_end() {

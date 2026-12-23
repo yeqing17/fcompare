@@ -50,9 +50,9 @@ pub use folder::{
 };
 pub use hex::{HexComparison, compare_bytes, compare_hex_files};
 pub use image_compare::{
-    DEFAULT_OFFSET_SEARCH_RADIUS, ImageCompareOptions, ImageComparison, ImageDiffStats,
-    ImageFileMetadata, MAX_IMAGE_OFFSET, MAX_OFFSET_SEARCH_RADIUS, RawImage, compare_images,
-    find_best_offset,
+    DEFAULT_OFFSET_SEARCH_RADIUS, ImageCompareOptions, ImageComparison, ImageCrop, ImageDiffStats,
+    ImageExportFormat, ImageFileMetadata, MAX_IMAGE_OFFSET, MAX_OFFSET_SEARCH_RADIUS, RawImage,
+    compare_images, find_best_offset, parse_image_crop, render_export_image,
 };
 pub use json_table::{JsonTable, compare_json_files, is_json_table_path, read_json_table};
 pub use merge::{

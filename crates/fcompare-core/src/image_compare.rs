@@ -126,6 +126,149 @@ impl RawImage {
     }
 }
 
+/// Output container formats supported when exporting aligned or difference images.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageExportFormat {
+    Png,
+    Jpeg,
+    Bmp,
+    WebP,
+}
+
+impl ImageExportFormat {
+    pub const ALL: [Self; 4] = [Self::Png, Self::Jpeg, Self::Bmp, Self::WebP];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
+            Self::Bmp => "BMP",
+            Self::WebP => "WebP",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+            Self::Bmp => "bmp",
+            Self::WebP => "webp",
+        }
+    }
+
+    /// Parses a format name (`png`, `jpg`/`jpeg`, `bmp`, `webp`, case-insensitive).
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "png" => Some(Self::Png),
+            "jpg" | "jpeg" => Some(Self::Jpeg),
+            "bmp" => Some(Self::Bmp),
+            "webp" => Some(Self::WebP),
+            _ => None,
+        }
+    }
+
+    pub fn from_path(path: &Path) -> Option<Self> {
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .and_then(Self::from_name)
+    }
+
+    fn image_format(self) -> image::ImageFormat {
+        match self {
+            Self::Png => image::ImageFormat::Png,
+            Self::Jpeg => image::ImageFormat::Jpeg,
+            Self::Bmp => image::ImageFormat::Bmp,
+            Self::WebP => image::ImageFormat::WebP,
+        }
+    }
+
+    /// Encodes an RGBA image; JPEG drops alpha by encoding 24-bit RGB pixels.
+    pub fn encode(self, image: &RawImage) -> Result<Vec<u8>> {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        match self {
+            Self::Jpeg => {
+                DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(image.to_rgba_image()).to_rgb8())
+                    .write_to(&mut cursor, self.image_format())?
+            }
+            _ => DynamicImage::ImageRgba8(image.to_rgba_image())
+                .write_to(&mut cursor, self.image_format())?,
+        }
+        Ok(cursor.into_inner())
+    }
+}
+
+/// A rectangular crop on the aligned canvas using 0-based pixel coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageCrop {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Parses `X,Y,WIDTH,HEIGHT` (comma, semicolon or whitespace separated, 0-based origin).
+pub fn parse_image_crop(spec: &str) -> Result<ImageCrop> {
+    let parts: Vec<&str> = spec
+        .split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .collect();
+    let numbers: Option<Vec<u32>> = parts.iter().map(|part| part.parse::<u32>().ok()).collect();
+    match numbers {
+        Some(values) if values.len() == 4 => Ok(ImageCrop {
+            x: values[0],
+            y: values[1],
+            width: values[2],
+            height: values[3],
+        }),
+        _ => Err(crate::Error::message(format!(
+            "invalid image crop \"{spec}\": expected X,Y,WIDTH,HEIGHT as four non-negative integers"
+        ))),
+    }
+}
+
+impl ImageCrop {
+    pub fn validate(self, canvas_width: u32, canvas_height: u32) -> Result<()> {
+        if self.width == 0 || self.height == 0 {
+            return Err(crate::Error::message(
+                "image crop width and height must be at least 1",
+            ));
+        }
+        let right = u64::from(self.x) + u64::from(self.width);
+        let bottom = u64::from(self.y) + u64::from(self.height);
+        if right > u64::from(canvas_width) || bottom > u64::from(canvas_height) {
+            return Err(crate::Error::message(format!(
+                "image crop {}x{} at ({}, {}) exceeds the aligned canvas {}x{}",
+                self.width, self.height, self.x, self.y, canvas_width, canvas_height
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn apply(self, image: &RawImage) -> Result<RawImage> {
+        self.validate(image.width, image.height)?;
+        let mut rgba = vec![0_u8; self.width as usize * self.height as usize * 4];
+        let row_bytes = self.width as usize * 4;
+        for y in 0..self.height as usize {
+            let src = ((self.y as usize + y) * image.width as usize + self.x as usize) * 4;
+            let dst = y * row_bytes;
+            rgba[dst..dst + row_bytes].copy_from_slice(&image.rgba[src..src + row_bytes]);
+        }
+        Ok(RawImage::new(self.width, self.height, rgba))
+    }
+}
+
+/// Crops (when requested) and encodes an aligned or difference image.
+pub fn render_export_image(
+    image: &RawImage,
+    crop: Option<ImageCrop>,
+    format: ImageExportFormat,
+) -> Result<Vec<u8>> {
+    match crop {
+        Some(crop) => format.encode(&crop.apply(image)?),
+        None => format.encode(image),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImageDiffStats {
     pub left_width: u32,
@@ -851,5 +994,144 @@ mod tests {
             .expect("decode diff PNG")
             .to_rgba8();
         assert_eq!(RawImage::from_rgba8(decoded), diff);
+    }
+
+    #[test]
+    fn image_crop_parses_validates_and_slices_expected_pixels() {
+        let crop = parse_image_crop(" 1, 2, 3 ; 2 ").unwrap();
+        assert_eq!(
+            crop,
+            ImageCrop {
+                x: 1,
+                y: 2,
+                width: 3,
+                height: 2
+            }
+        );
+        assert_eq!(
+            parse_image_crop("1 2 3 4").unwrap(),
+            crop_for_test(1, 2, 3, 4)
+        );
+        for bad in ["", "1,2,3", "a,b,c,d", "1,-2,3,4", "1,2,3,4,5"] {
+            assert!(parse_image_crop(bad).is_err(), "{bad} should fail");
+        }
+
+        let image = patterned(6, 5);
+        assert!(crop.validate(6, 5).is_ok());
+        assert!(
+            ImageCrop {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 2
+            }
+            .validate(6, 5)
+            .is_err()
+        );
+        assert!(
+            ImageCrop {
+                x: 4,
+                y: 0,
+                width: 3,
+                height: 1
+            }
+            .validate(6, 5)
+            .is_err()
+        );
+        assert!(
+            ImageCrop {
+                x: u32::MAX - 1,
+                y: 0,
+                width: 10,
+                height: 1
+            }
+            .validate(6, 5)
+            .is_err()
+        );
+
+        let cropped = crop.apply(&image).unwrap();
+        assert_eq!((cropped.width, cropped.height), (3, 2));
+        for y in 0..2 {
+            for x in 0..3 {
+                assert_eq!(
+                    cropped.pixel(x, y),
+                    image.pixel(x + 1, y + 2),
+                    "cropped pixel ({x},{y})"
+                );
+            }
+        }
+        assert!(crop.apply(&image).is_ok());
+        assert!(crop.apply(&patterned(3, 4)).is_err());
+    }
+
+    fn crop_for_test(x: u32, y: u32, width: u32, height: u32) -> ImageCrop {
+        ImageCrop {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn image_export_formats_roundtrip_and_jpeg_drops_alpha() {
+        assert_eq!(
+            ImageExportFormat::from_name("JPG"),
+            Some(ImageExportFormat::Jpeg)
+        );
+        assert_eq!(
+            ImageExportFormat::from_name("webp"),
+            Some(ImageExportFormat::WebP)
+        );
+        assert_eq!(ImageExportFormat::from_name("tiff"), None);
+        assert_eq!(
+            ImageExportFormat::from_path(Path::new("OUT.BMP")),
+            Some(ImageExportFormat::Bmp)
+        );
+
+        let mut rgba = patterned(5, 4);
+        rgba.rgba[3] = 120;
+        rgba.rgba[7] = 0;
+
+        // PNG, 32-bit BMP and lossless WebP preserve exact pixels including alpha.
+        for format in [
+            ImageExportFormat::Png,
+            ImageExportFormat::Bmp,
+            ImageExportFormat::WebP,
+        ] {
+            let bytes = render_export_image(&rgba, None, format).unwrap();
+            let decoded = image::load_from_memory_with_format(&bytes, format.image_format())
+                .unwrap()
+                .to_rgba8();
+            assert_eq!(RawImage::from_rgba8(decoded), rgba, "{format:?}");
+        }
+
+        // JPEG drops alpha and encodes 24-bit RGB (lossy).
+        let jpg_bytes = render_export_image(&rgba, None, ImageExportFormat::Jpeg).unwrap();
+        let jpg_decoded = image::load_from_memory_with_format(&jpg_bytes, image::ImageFormat::Jpeg)
+            .unwrap()
+            .to_rgba8();
+        assert_eq!((jpg_decoded.width(), jpg_decoded.height()), (5, 4));
+        assert_eq!(jpg_decoded.get_pixel(1, 0).0[3], 255);
+
+        let cropped_bytes = render_export_image(
+            &rgba,
+            Some(crop_for_test(1, 1, 3, 2)),
+            ImageExportFormat::Png,
+        )
+        .unwrap();
+        let cropped = image::load_from_memory_with_format(&cropped_bytes, image::ImageFormat::Png)
+            .unwrap()
+            .to_rgba8();
+        assert_eq!((cropped.width(), cropped.height()), (3, 2));
+        assert_eq!(cropped.get_pixel(0, 0).0, rgba.pixel(1, 1).unwrap());
+        assert!(
+            render_export_image(
+                &rgba,
+                Some(crop_for_test(0, 0, 6, 2)),
+                ImageExportFormat::Png
+            )
+            .is_err()
+        );
     }
 }

@@ -717,7 +717,9 @@ pub fn image_view(
     let zoom = app.image.zoom.clamp(0.5, 2.0);
     let mut pending_zoom = None;
     let mut pending_pan: Option<(f32, f32)> = None;
-    let mut export_diff_clicked = false;
+    let mut pending_export: Option<crate::app::ImageExportSide> = None;
+    let mut export_format = app.image.export_format;
+    let mut export_crop_text = app.image.crop_text.clone();
     let diff_export_message = app.image.diff_export_message.clone();
     let diff_export_error = app.image.diff_export_error.clone();
     let left_bitmap = app.image.left.clone();
@@ -841,9 +843,6 @@ pub fn image_view(
                 if zoom != 1.0 && ui.button("适合窗口").small().outline().clicked() {
                     pending_zoom = Some(1.0);
                 }
-                if ui.button("导出差异图…").small().outline().clicked() {
-                    export_diff_clicked = true;
-                }
                 if zoom > 1.0 {
                     for (label, dx, dy) in [
                         ("← 左移", -80.0, 0.0),
@@ -859,6 +858,61 @@ pub fn image_view(
                 ui.text("适合窗口 = 100% · 缩放范围 50%–200%")
                     .muted()
                     .text_sm();
+            });
+            ui.column().w_fill().gap(6.0).children(|ui| {
+                ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+                    ui.text("导出图像").font_semibold();
+                    let formats =
+                        fcompare_core::ImageExportFormat::ALL.map(|f| (f, f.label()));
+                    ui.select(&mut export_format, &formats);
+                    for (label, side) in [
+                        ("导出左图…", crate::app::ImageExportSide::Left),
+                        ("导出右图…", crate::app::ImageExportSide::Right),
+                        ("导出差异图…", crate::app::ImageExportSide::Diff),
+                    ] {
+                        if ui.button(label).small().outline().clicked() {
+                            pending_export = Some(side);
+                        }
+                    }
+                });
+                ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+                    ui.text("裁剪 (X,Y,宽,高 · 0 起，留空全图)").muted().text_sm();
+                    ui.text_input(&mut export_crop_text)
+                        .placeholder("例如 0,0,100,80")
+                        .w_fill();
+                });
+                let crop_trimmed = export_crop_text.trim();
+                let crop_check = if crop_trimmed.is_empty() {
+                    Ok(None)
+                } else {
+                    fcompare_core::parse_image_crop(crop_trimmed).map(Some)
+                };
+                match crop_check {
+                    Ok(Some(crop)) => match crop.validate(stats.canvas_width, stats.canvas_height) {
+                        Ok(()) => {
+                            ui.text(format!(
+                                "导出区域：({},{}) {}×{} · 左/右导出使用对齐后画布 {}×{} · JPEG 不保留透明通道",
+                                crop.x, crop.y, crop.width, crop.height, stats.canvas_width, stats.canvas_height
+                            ))
+                            .muted()
+                            .text_sm();
+                        }
+                        Err(e) => {
+                            ui.text(format!("裁剪超出对齐画布：{e}")).text_sm().text_color(pal.amber);
+                        }
+                    },
+                    Ok(None) => {
+                        ui.text(format!(
+                            "整幅对齐画布 {}×{} · 偏移对齐后左/右图取同一坐标系 · JPEG 不保留透明通道",
+                            stats.canvas_width, stats.canvas_height
+                        ))
+                        .muted()
+                        .text_sm();
+                    }
+                    Err(e) => {
+                        ui.text(format!("裁剪格式错误：{e}")).text_sm().text_color(pal.amber);
+                    }
+                }
             });
             if !stats.same_dimensions {
                 ui.row()
@@ -970,8 +1024,10 @@ pub fn image_view(
         app.image.reset_pan = true;
         app.image.drag_pointer = None;
     }
-    if export_diff_clicked {
-        app.start_diff_map_export(ui, &comp.diff);
+    app.image.export_format = export_format;
+    app.image.crop_text = export_crop_text;
+    if let Some(side) = pending_export {
+        app.start_image_export(ui, side, comp);
     }
     app.image.drag_pointer = drag_pointer;
     app.image.reset_pan = false;
