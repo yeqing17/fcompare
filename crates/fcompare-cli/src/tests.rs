@@ -1,13 +1,19 @@
 use super::*;
+use crate::backup::{run_backups, run_restore, run_text_backups, run_text_prune, run_text_restore};
+use crate::commands::{run_extract_all, run_extract_cover, run_merge};
+use crate::compare::run;
+use crate::dispatch::render_version_sort;
 use crate::options::{
     parse_columns, parse_key_columns, parse_relative_tolerance_overrides,
     parse_tolerance_overrides, resolve_mode, text_options,
 };
-use crate::sync_command::{folder_options, parse_text_encoding};
+use crate::sync_command::{folder_options, parse_text_encoding, run_sync};
+use fcompare_core::ArchiveExtractLimits;
 use fcompare_core::list_text_backup_records;
 use fcompare_core::validate_ignore_line_regexes;
 use fcompare_core::write_text_preserving_encoding_with_backup;
 use fcompare_core::{CompareMode, SyncDirection, TextEncodingChoice};
+use std::path::Path;
 
 #[test]
 fn column_lists_accept_spaces_and_reject_junk() {
