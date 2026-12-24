@@ -1,7 +1,13 @@
 use super::*;
+use crate::options::{
+    parse_columns, parse_key_columns, parse_relative_tolerance_overrides,
+    parse_tolerance_overrides, resolve_mode, text_options,
+};
+use crate::sync_command::{folder_options, parse_text_encoding};
 use fcompare_core::list_text_backup_records;
+use fcompare_core::validate_ignore_line_regexes;
 use fcompare_core::write_text_preserving_encoding_with_backup;
-use fcompare_core::{SyncDirection, TextEncodingChoice};
+use fcompare_core::{CompareMode, SyncDirection, TextEncodingChoice};
 
 #[test]
 fn column_lists_accept_spaces_and_reject_junk() {
