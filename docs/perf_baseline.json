@@ -1,12 +1,12 @@
 {
   "format": 1,
-  "generated_at": "2026-12-25T02:22:48.8306241+08:00",
+  "generated_at": "2026-12-25T02:49:23.6430819+08:00",
   "generated_by": "tools/perf-baseline.ps1",
-  "git_commit": "4dd3972",
+  "git_commit": "4779c97",
   "cli": {
     "path": "dist/fcompare-cli.exe",
     "version": "fcompare 0.1.1",
-    "sha256": "e6f95970cff473c0fb6723a61bb77e3fefc04e01608397b6c4da0028a601b64f"
+    "sha256": "5872665b2ff8be7fef305b5500015be1c9452de429f54b66e56a4365573e73b6"
   },
   "environment": {
     "cpu": "12th Gen Intel(R) Core(TM) i3-12100F",
@@ -38,45 +38,45 @@
         "change_every": 50
       },
       "runs": 5,
-      "wall_ms_median": 40.353,
-      "wall_ms_min": 34.487,
-      "wall_ms_max": 45.288,
+      "wall_ms_median": 32.3,
+      "wall_ms_min": 30.068,
+      "wall_ms_max": 36.283,
       "cpu_ms_median": 15.625,
-      "peak_working_set_mib_median": 7.32,
-      "cpu_over_wall_median": 0.387,
+      "peak_working_set_mib_median": 7.81,
+      "cpu_over_wall_median": 0.484,
       "samples": [
         {
-          "wall_ms": 34.487,
-          "cpu_ms": 15.625,
-          "peak_working_set_mib": 7.78,
+          "wall_ms": 32.3,
+          "cpu_ms": 0.0,
+          "peak_working_set_mib": 7.81,
           "exit_code": 1,
           "stderr_bytes": 0
         },
         {
-          "wall_ms": 39.772,
+          "wall_ms": 31.698,
+          "cpu_ms": 15.625,
+          "peak_working_set_mib": 7.26,
+          "exit_code": 1,
+          "stderr_bytes": 0
+        },
+        {
+          "wall_ms": 35.909,
           "cpu_ms": 15.625,
           "peak_working_set_mib": 3.06,
           "exit_code": 1,
           "stderr_bytes": 0
         },
         {
-          "wall_ms": 40.353,
-          "cpu_ms": 15.625,
-          "peak_working_set_mib": 6.43,
+          "wall_ms": 36.283,
+          "cpu_ms": 31.25,
+          "peak_working_set_mib": 7.91,
           "exit_code": 1,
           "stderr_bytes": 0
         },
         {
-          "wall_ms": 44.053,
-          "cpu_ms": 15.625,
-          "peak_working_set_mib": 7.64,
-          "exit_code": 1,
-          "stderr_bytes": 0
-        },
-        {
-          "wall_ms": 45.288,
-          "cpu_ms": 15.625,
-          "peak_working_set_mib": 7.32,
+          "wall_ms": 30.068,
+          "cpu_ms": 0.0,
+          "peak_working_set_mib": 7.82,
           "exit_code": 1,
           "stderr_bytes": 0
         }
@@ -93,45 +93,45 @@
         "change_every": 1000
       },
       "runs": 5,
-      "wall_ms_median": 293.378,
-      "wall_ms_min": 280.207,
-      "wall_ms_max": 306.051,
+      "wall_ms_median": 259.74,
+      "wall_ms_min": 249.14,
+      "wall_ms_max": 288.687,
       "cpu_ms_median": 234.375,
-      "peak_working_set_mib_median": 146.87,
-      "cpu_over_wall_median": 0.799,
+      "peak_working_set_mib_median": 146.9,
+      "cpu_over_wall_median": 0.902,
       "samples": [
         {
-          "wall_ms": 306.051,
-          "cpu_ms": 250.0,
+          "wall_ms": 259.964,
+          "cpu_ms": 234.375,
           "peak_working_set_mib": 146.62,
           "exit_code": 1,
           "stderr_bytes": 0
         },
         {
-          "wall_ms": 280.207,
+          "wall_ms": 288.687,
+          "cpu_ms": 265.625,
+          "peak_working_set_mib": 146.98,
+          "exit_code": 1,
+          "stderr_bytes": 0
+        },
+        {
+          "wall_ms": 251.481,
+          "cpu_ms": 156.25,
+          "peak_working_set_mib": 147.17,
+          "exit_code": 1,
+          "stderr_bytes": 0
+        },
+        {
+          "wall_ms": 259.74,
           "cpu_ms": 234.375,
-          "peak_working_set_mib": 146.86,
+          "peak_working_set_mib": 146.41,
           "exit_code": 1,
           "stderr_bytes": 0
         },
         {
-          "wall_ms": 293.378,
-          "cpu_ms": 218.75,
-          "peak_working_set_mib": 146.87,
-          "exit_code": 1,
-          "stderr_bytes": 0
-        },
-        {
-          "wall_ms": 286.041,
+          "wall_ms": 249.14,
           "cpu_ms": 203.125,
-          "peak_working_set_mib": 146.93,
-          "exit_code": 1,
-          "stderr_bytes": 0
-        },
-        {
-          "wall_ms": 295.323,
-          "cpu_ms": 234.375,
-          "peak_working_set_mib": 146.97,
+          "peak_working_set_mib": 146.9,
           "exit_code": 1,
           "stderr_bytes": 0
         }
@@ -148,45 +148,45 @@
         "change_every": 5000
       },
       "runs": 5,
-      "wall_ms_median": 2155.246,
-      "wall_ms_min": 2086.08,
-      "wall_ms_max": 2304.728,
-      "cpu_ms_median": 1937.5,
-      "peak_working_set_mib_median": 1120.47,
-      "cpu_over_wall_median": 0.899,
+      "wall_ms_median": 1922.826,
+      "wall_ms_min": 1914.687,
+      "wall_ms_max": 2095.175,
+      "cpu_ms_median": 1750.0,
+      "peak_working_set_mib_median": 1120.81,
+      "cpu_over_wall_median": 0.91,
       "samples": [
         {
-          "wall_ms": 2304.728,
-          "cpu_ms": 1953.125,
-          "peak_working_set_mib": 1120.46,
-          "exit_code": 1,
-          "stderr_bytes": 0
-        },
-        {
-          "wall_ms": 2086.08,
-          "cpu_ms": 1953.125,
-          "peak_working_set_mib": 1121.05,
-          "exit_code": 1,
-          "stderr_bytes": 0
-        },
-        {
-          "wall_ms": 2146.568,
-          "cpu_ms": 1812.5,
-          "peak_working_set_mib": 1120.47,
-          "exit_code": 1,
-          "stderr_bytes": 0
-        },
-        {
-          "wall_ms": 2155.246,
-          "cpu_ms": 1765.625,
+          "wall_ms": 2095.175,
+          "cpu_ms": 1578.125,
           "peak_working_set_mib": 1120.41,
           "exit_code": 1,
           "stderr_bytes": 0
         },
         {
-          "wall_ms": 2270.758,
-          "cpu_ms": 1937.5,
-          "peak_working_set_mib": 1120.92,
+          "wall_ms": 1917.713,
+          "cpu_ms": 1812.5,
+          "peak_working_set_mib": 1120.88,
+          "exit_code": 1,
+          "stderr_bytes": 0
+        },
+        {
+          "wall_ms": 1914.687,
+          "cpu_ms": 1750.0,
+          "peak_working_set_mib": 1120.82,
+          "exit_code": 1,
+          "stderr_bytes": 0
+        },
+        {
+          "wall_ms": 1922.826,
+          "cpu_ms": 1625.0,
+          "peak_working_set_mib": 1120.81,
+          "exit_code": 1,
+          "stderr_bytes": 0
+        },
+        {
+          "wall_ms": 2012.437,
+          "cpu_ms": 1828.125,
+          "peak_working_set_mib": 1120.4,
           "exit_code": 1,
           "stderr_bytes": 0
         }
@@ -202,45 +202,45 @@
         "modified_regions": 16
       },
       "runs": 5,
-      "wall_ms_median": 3592.734,
-      "wall_ms_min": 3498.846,
-      "wall_ms_max": 3733.094,
-      "cpu_ms_median": 3062.5,
-      "peak_working_set_mib_median": 655.02,
-      "cpu_over_wall_median": 0.852,
+      "wall_ms_median": 87.33,
+      "wall_ms_min": 83.968,
+      "wall_ms_max": 88.824,
+      "cpu_ms_median": 46.875,
+      "peak_working_set_mib_median": 94.42,
+      "cpu_over_wall_median": 0.537,
       "samples": [
         {
-          "wall_ms": 3498.846,
-          "cpu_ms": 2765.625,
-          "peak_working_set_mib": 654.95,
+          "wall_ms": 88.179,
+          "cpu_ms": 46.875,
+          "peak_working_set_mib": 93.28,
           "exit_code": 1,
           "stderr_bytes": 0
         },
         {
-          "wall_ms": 3525.075,
-          "cpu_ms": 3156.25,
-          "peak_working_set_mib": 655.07,
+          "wall_ms": 87.33,
+          "cpu_ms": 46.875,
+          "peak_working_set_mib": 94.42,
           "exit_code": 1,
           "stderr_bytes": 0
         },
         {
-          "wall_ms": 3644.872,
-          "cpu_ms": 2843.75,
-          "peak_working_set_mib": 654.97,
+          "wall_ms": 84.165,
+          "cpu_ms": 78.125,
+          "peak_working_set_mib": 94.42,
           "exit_code": 1,
           "stderr_bytes": 0
         },
         {
-          "wall_ms": 3733.094,
-          "cpu_ms": 3062.5,
-          "peak_working_set_mib": 655.02,
+          "wall_ms": 83.968,
+          "cpu_ms": 46.875,
+          "peak_working_set_mib": 94.42,
           "exit_code": 1,
           "stderr_bytes": 0
         },
         {
-          "wall_ms": 3592.734,
-          "cpu_ms": 3140.625,
-          "peak_working_set_mib": 655.04,
+          "wall_ms": 88.824,
+          "cpu_ms": 62.5,
+          "peak_working_set_mib": 94.4,
           "exit_code": 1,
           "stderr_bytes": 0
         }
@@ -257,43 +257,43 @@
         "changed": 117
       },
       "runs": 5,
-      "wall_ms_median": 249.719,
-      "wall_ms_min": 235.535,
-      "wall_ms_max": 280.511,
+      "wall_ms_median": 213.22,
+      "wall_ms_min": 196.41,
+      "wall_ms_max": 238.668,
       "cpu_ms_median": 187.5,
       "peak_working_set_mib_median": 9.25,
-      "cpu_over_wall_median": 0.751,
+      "cpu_over_wall_median": 0.879,
       "samples": [
         {
-          "wall_ms": 255.961,
-          "cpu_ms": 171.875,
-          "peak_working_set_mib": 9.22,
-          "exit_code": 1,
-          "stderr_bytes": 0
-        },
-        {
-          "wall_ms": 235.535,
-          "cpu_ms": 203.125,
-          "peak_working_set_mib": 9.24,
-          "exit_code": 1,
-          "stderr_bytes": 0
-        },
-        {
-          "wall_ms": 247.768,
-          "cpu_ms": 218.75,
-          "peak_working_set_mib": 9.27,
-          "exit_code": 1,
-          "stderr_bytes": 0
-        },
-        {
-          "wall_ms": 249.719,
-          "cpu_ms": 187.5,
+          "wall_ms": 228.132,
+          "cpu_ms": 156.25,
           "peak_working_set_mib": 9.28,
           "exit_code": 1,
           "stderr_bytes": 0
         },
         {
-          "wall_ms": 280.511,
+          "wall_ms": 238.668,
+          "cpu_ms": 218.75,
+          "peak_working_set_mib": 9.06,
+          "exit_code": 1,
+          "stderr_bytes": 0
+        },
+        {
+          "wall_ms": 213.22,
+          "cpu_ms": 171.875,
+          "peak_working_set_mib": 9.25,
+          "exit_code": 1,
+          "stderr_bytes": 0
+        },
+        {
+          "wall_ms": 196.41,
+          "cpu_ms": 203.125,
+          "peak_working_set_mib": 9.25,
+          "exit_code": 1,
+          "stderr_bytes": 0
+        },
+        {
+          "wall_ms": 197.082,
           "cpu_ms": 187.5,
           "peak_working_set_mib": 9.25,
           "exit_code": 1,
@@ -312,45 +312,45 @@
         "changed": 4
       },
       "runs": 5,
-      "wall_ms_median": 45.514,
-      "wall_ms_min": 41.857,
-      "wall_ms_max": 49.589,
+      "wall_ms_median": 38.901,
+      "wall_ms_min": 36.077,
+      "wall_ms_max": 43.455,
       "cpu_ms_median": 15.625,
-      "peak_working_set_mib_median": 7.27,
-      "cpu_over_wall_median": 0.343,
+      "peak_working_set_mib_median": 7.3,
+      "cpu_over_wall_median": 0.402,
       "samples": [
         {
-          "wall_ms": 41.857,
+          "wall_ms": 41.679,
           "cpu_ms": 15.625,
-          "peak_working_set_mib": 6.45,
+          "peak_working_set_mib": 7.3,
           "exit_code": 1,
           "stderr_bytes": 0
         },
         {
-          "wall_ms": 45.514,
-          "cpu_ms": 0.0,
-          "peak_working_set_mib": 7.27,
-          "exit_code": 1,
-          "stderr_bytes": 0
-        },
-        {
-          "wall_ms": 49.589,
-          "cpu_ms": 15.625,
-          "peak_working_set_mib": 7.38,
-          "exit_code": 1,
-          "stderr_bytes": 0
-        },
-        {
-          "wall_ms": 48.59,
+          "wall_ms": 36.632,
           "cpu_ms": 31.25,
+          "peak_working_set_mib": 6.58,
+          "exit_code": 1,
+          "stderr_bytes": 0
+        },
+        {
+          "wall_ms": 36.077,
+          "cpu_ms": 0.0,
+          "peak_working_set_mib": 7.37,
+          "exit_code": 1,
+          "stderr_bytes": 0
+        },
+        {
+          "wall_ms": 38.901,
+          "cpu_ms": 15.625,
           "peak_working_set_mib": 7.22,
           "exit_code": 1,
           "stderr_bytes": 0
         },
         {
-          "wall_ms": 42.45,
+          "wall_ms": 43.455,
           "cpu_ms": 15.625,
-          "peak_working_set_mib": 7.39,
+          "peak_working_set_mib": 7.31,
           "exit_code": 1,
           "stderr_bytes": 0
         }
@@ -368,45 +368,45 @@
         "modified_parts": 4
       },
       "runs": 5,
-      "wall_ms_median": 90.384,
-      "wall_ms_min": 83.898,
-      "wall_ms_max": 93.54,
+      "wall_ms_median": 83.168,
+      "wall_ms_min": 77.156,
+      "wall_ms_max": 85.542,
       "cpu_ms_median": 46.875,
-      "peak_working_set_mib_median": 55.32,
-      "cpu_over_wall_median": 0.519,
+      "peak_working_set_mib_median": 55.18,
+      "cpu_over_wall_median": 0.564,
       "samples": [
         {
-          "wall_ms": 93.54,
+          "wall_ms": 78.366,
           "cpu_ms": 46.875,
-          "peak_working_set_mib": 55.19,
+          "peak_working_set_mib": 55.18,
           "exit_code": 1,
           "stderr_bytes": 0
         },
         {
-          "wall_ms": 83.898,
+          "wall_ms": 85.523,
           "cpu_ms": 46.875,
-          "peak_working_set_mib": 55.34,
+          "peak_working_set_mib": 55.17,
           "exit_code": 1,
           "stderr_bytes": 0
         },
         {
-          "wall_ms": 93.387,
+          "wall_ms": 85.542,
           "cpu_ms": 62.5,
-          "peak_working_set_mib": 55.31,
+          "peak_working_set_mib": 55.33,
           "exit_code": 1,
           "stderr_bytes": 0
         },
         {
-          "wall_ms": 90.384,
-          "cpu_ms": 46.875,
-          "peak_working_set_mib": 55.39,
+          "wall_ms": 77.156,
+          "cpu_ms": 31.25,
+          "peak_working_set_mib": 55.37,
           "exit_code": 1,
           "stderr_bytes": 0
         },
         {
-          "wall_ms": 90.057,
-          "cpu_ms": 46.875,
-          "peak_working_set_mib": 55.32,
+          "wall_ms": 83.168,
+          "cpu_ms": 62.5,
+          "peak_working_set_mib": 55.18,
           "exit_code": 1,
           "stderr_bytes": 0
         }
@@ -417,7 +417,7 @@
     "scenario": "text_huge",
     "delay_ms": 100,
     "triggered": true,
-    "kill_to_exit_ms": 23.872,
+    "kill_to_exit_ms": 18.053,
     "exited_within_10s": true,
     "note": "forced termination via Process.Kill(true); CLI has no cooperative cancel signal yet"
   }
