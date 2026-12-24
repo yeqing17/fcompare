@@ -1,4 +1,5 @@
 use super::*;
+use fcompare_core::list_text_backup_records;
 
 #[test]
 fn column_lists_accept_spaces_and_reject_junk() {
