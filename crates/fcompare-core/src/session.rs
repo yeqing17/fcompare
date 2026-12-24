@@ -179,6 +179,9 @@ pub struct Session {
     pub syntax_highlight: bool,
     /// `"auto"` (infer from file extension) or a language name/alias.
     pub syntax_language: String,
+    /// Editable text backing per-file folder encoding rules (`GLOB=ENCODING`).
+    /// The effective parsed rules live in `folder.text_encoding_rules`.
+    pub folder_encoding_rules_draft: String,
 }
 
 impl Default for Session {
@@ -202,6 +205,7 @@ impl Default for Session {
             filter_regex: false,
             syntax_highlight: true,
             syntax_language: String::from("auto"),
+            folder_encoding_rules_draft: String::new(),
         }
     }
 }

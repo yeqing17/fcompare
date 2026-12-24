@@ -42,6 +42,125 @@ impl Direction {
     }
 }
 
+/// A per-file text encoding override for folder comparisons.
+///
+/// Rules are evaluated in order against an entry's relative path (forward
+/// slashes). A pattern without `/` also matches the basename in subdirectories
+/// (for example `*.txt`), and `Auto` opts that file out of decoded comparison.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextEncodingRule {
+    pub pattern: String,
+    pub encoding: TextEncodingChoice,
+}
+
+/// Parses comma/semicolon/newline-separated `PATTERN=ENCODING` rules.
+pub fn parse_text_encoding_rules(value: &str) -> Result<Vec<TextEncodingRule>> {
+    let mut rules = Vec::new();
+    for raw in value.split([',', ';', '\n', '\r']) {
+        let token = raw.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let Some((pattern, encoding_text)) = token.rsplit_once('=') else {
+            return Err(Error::Message(format!(
+                "invalid text encoding rule {token:?}: expected PATTERN=ENCODING"
+            )));
+        };
+        let pattern = pattern.trim().replace('\\', "/");
+        if pattern.is_empty() {
+            return Err(Error::Message(format!(
+                "text encoding rule {token:?} needs a non-empty glob pattern"
+            )));
+        }
+        let Some(encoding) = TextEncodingChoice::from_name(encoding_text) else {
+            return Err(Error::Message(format!(
+                "invalid encoding {encoding_text:?} in text encoding rule {token:?}; use auto, utf-8, utf-16le, utf-16be, gb18030, big5, shift-jis, euc-kr or windows-1252"
+            )));
+        };
+        validate_encoding_rule_pattern(&pattern).map_err(Error::Message)?;
+        rules.push(TextEncodingRule { pattern, encoding });
+    }
+    Ok(rules)
+}
+
+/// Renders rules back to the editable `PATTERN=ENCODING` text form.
+pub fn format_text_encoding_rules(rules: &[TextEncodingRule]) -> String {
+    rules
+        .iter()
+        .map(|rule| format!("{}={}", rule.pattern, rule.encoding.name()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn encoding_rule_glob(
+    pattern: &str,
+    case_insensitive: bool,
+) -> std::result::Result<GlobSet, String> {
+    let pattern = pattern.trim().replace('\\', "/");
+    let mut candidates = vec![pattern.clone()];
+    if !pattern.contains('/') {
+        candidates.push(format!("**/{pattern}"));
+    }
+    let mut builder = GlobSetBuilder::new();
+    for candidate in candidates {
+        let glob = GlobBuilder::new(&candidate)
+            .case_insensitive(case_insensitive)
+            .literal_separator(true)
+            .build()
+            .map_err(|error| format!("invalid text encoding rule pattern {pattern:?}: {error}"))?;
+        builder.add(glob);
+    }
+    builder
+        .build()
+        .map_err(|error| format!("invalid text encoding rule pattern {pattern:?}: {error}"))
+}
+
+fn validate_encoding_rule_pattern(pattern: &str) -> std::result::Result<(), String> {
+    encoding_rule_glob(pattern, false).map(|_| ())
+}
+
+struct PreparedEncodingRules {
+    rules: Vec<(GlobSet, TextEncodingChoice)>,
+}
+
+impl PreparedEncodingRules {
+    fn build(options: &FolderOptions) -> Result<Self> {
+        let mut rules = Vec::with_capacity(options.text_encoding_rules.len());
+        for rule in &options.text_encoding_rules {
+            let set =
+                encoding_rule_glob(&rule.pattern, options.ignore_case).map_err(Error::Message)?;
+            rules.push((set, rule.encoding));
+        }
+        Ok(Self { rules })
+    }
+
+    fn find(&self, relative: &str) -> Option<TextEncodingChoice> {
+        self.rules
+            .iter()
+            .find(|(set, _)| set.is_match(relative))
+            .map(|(_, encoding)| *encoding)
+    }
+
+    /// Resolves the decoding choice for each side independently. A side without
+    /// a matching rule falls back to the folder-wide choice; if only one side
+    /// ends up decoded (the other is `Auto`), both use that explicit encoding.
+    fn codecs(
+        &self,
+        default: TextEncodingChoice,
+        left_relative: &str,
+        right_relative: &str,
+    ) -> (TextEncodingChoice, TextEncodingChoice) {
+        let mut left = self.find(left_relative).unwrap_or(default);
+        let mut right = self.find(right_relative).unwrap_or(default);
+        if left == TextEncodingChoice::Auto && right != TextEncodingChoice::Auto {
+            left = right;
+        } else if right == TextEncodingChoice::Auto && left != TextEncodingChoice::Auto {
+            right = left;
+        }
+        (left, right)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FolderOptions {
     /// Descend into subdirectories.
@@ -76,6 +195,10 @@ pub struct FolderOptions {
     /// contents and not using the quick size + timestamp test.
     #[serde(default)]
     pub text_encoding: TextEncodingChoice,
+    /// Ordered per-file encoding overrides (first matching glob wins), applied
+    /// to both content comparison and content-based rename detection.
+    #[serde(default)]
+    pub text_encoding_rules: Vec<TextEncodingRule>,
 }
 
 impl Default for FolderOptions {
@@ -92,6 +215,7 @@ impl Default for FolderOptions {
             include: Vec::new(),
             detect_renames: false,
             text_encoding: TextEncodingChoice::Auto,
+            text_encoding_rules: Vec::new(),
         }
     }
 }
@@ -526,6 +650,7 @@ fn classify(
     left: Option<&FileInfo>,
     right: Option<&FileInfo>,
     options: &FolderOptions,
+    encoding_rules: &PreparedEncodingRules,
 ) -> Result<EntryKind> {
     match (left, right) {
         (None, None) => Ok(EntryKind::Identical),
@@ -538,12 +663,17 @@ fn classify(
             if left.is_dir {
                 return Ok(EntryKind::Identical);
             }
+            let (left_encoding, right_encoding) = encoding_rules.codecs(
+                options.text_encoding,
+                &left.relative_path,
+                &right.relative_path,
+            );
             if options.compare_contents
                 && !options.quick_test
-                && options.text_encoding != TextEncodingChoice::Auto
+                && left_encoding != TextEncodingChoice::Auto
             {
-                let left_text = read_text_with_encoding(&left.path, options.text_encoding)?;
-                let right_text = read_text_with_encoding(&right.path, options.text_encoding)?;
+                let left_text = read_text_with_encoding(&left.path, left_encoding)?;
+                let right_text = read_text_with_encoding(&right.path, right_encoding)?;
                 return Ok(if left_text == right_text {
                     EntryKind::Identical
                 } else {
@@ -574,16 +704,22 @@ fn rename_contents_equal(
     left: &FileInfo,
     right: &FileInfo,
     options: &FolderOptions,
+    encoding_rules: &PreparedEncodingRules,
 ) -> Result<bool> {
-    if options.text_encoding == TextEncodingChoice::Auto {
+    let (left_encoding, right_encoding) = encoding_rules.codecs(
+        options.text_encoding,
+        &left.relative_path,
+        &right.relative_path,
+    );
+    if left_encoding == TextEncodingChoice::Auto {
         return if left.size == right.size {
             files_equal(&left.path, &right.path, left.size, right.size)
         } else {
             Ok(false)
         };
     }
-    Ok(read_text_with_encoding(&left.path, options.text_encoding)?
-        == read_text_with_encoding(&right.path, options.text_encoding)?)
+    Ok(read_text_with_encoding(&left.path, left_encoding)?
+        == read_text_with_encoding(&right.path, right_encoding)?)
 }
 
 /// Pair unmatched left-only and right-only files whose content matches.
@@ -597,6 +733,7 @@ fn rename_contents_equal(
 fn detect_renamed_files(
     entries: Vec<FolderEntry>,
     options: &FolderOptions,
+    encoding_rules: &PreparedEncodingRules,
 ) -> Result<Vec<FolderEntry>> {
     let left_indices: Vec<usize> = entries
         .iter()
@@ -633,7 +770,7 @@ fn detect_renamed_files(
             let Some(right) = entries[right_index].right.as_ref() else {
                 continue;
             };
-            if rename_contents_equal(left, right, options)? {
+            if rename_contents_equal(left, right, options, encoding_rules)? {
                 used_right[slot] = true;
                 pairs.push((left_index, right_index));
                 break;
@@ -684,6 +821,7 @@ pub fn compare_folders(
 ) -> Result<FolderComparison> {
     let excludes = build_excludes(&options.exclude, options.ignore_case)?;
     let includes = build_includes(&options.include, options.ignore_case)?;
+    let encoding_rules = PreparedEncodingRules::build(options)?;
     let left = collect_side(left_root, options, excludes.as_ref(), includes.as_ref())?;
     let right = collect_side(right_root, options, excludes.as_ref(), includes.as_ref())?;
     let mut keys: BTreeSet<&String> = BTreeSet::new();
@@ -695,7 +833,7 @@ pub fn compare_folders(
     for key in keys {
         let left_info = left.get(key);
         let right_info = right.get(key);
-        let kind = classify(left_info, right_info, options)?;
+        let kind = classify(left_info, right_info, options, &encoding_rules)?;
         let relative_path = left_info
             .map(|info| info.relative_path.clone())
             .or_else(|| right_info.map(|info| info.relative_path.clone()))
@@ -713,7 +851,7 @@ pub fn compare_folders(
         });
     }
     if options.detect_renames {
-        entries = detect_renamed_files(entries, options)?;
+        entries = detect_renamed_files(entries, options, &encoding_rules)?;
         stats = FolderStats::default();
         for entry in &entries {
             stats.count(entry.kind, entry.is_dir());
@@ -1161,5 +1299,159 @@ mod tests {
         assert_eq!(after.entries[0].kind, EntryKind::Renamed);
         assert_eq!(after.entries[0].left.as_ref().unwrap().size, 4);
         assert_eq!(after.entries[0].right.as_ref().unwrap().size, 6);
+    }
+
+    #[test]
+    fn text_encoding_rules_parse_format_and_reject_invalid_entries() {
+        let parsed =
+            parse_text_encoding_rules("*.TXT = gbk, legacy/*.log=Shift_JIS;\n*.md=auto,, ")
+                .unwrap();
+        assert_eq!(
+            parsed,
+            vec![
+                TextEncodingRule {
+                    pattern: "*.TXT".into(),
+                    encoding: TextEncodingChoice::Gb18030,
+                },
+                TextEncodingRule {
+                    pattern: "legacy/*.log".into(),
+                    encoding: TextEncodingChoice::ShiftJis,
+                },
+                TextEncodingRule {
+                    pattern: "*.md".into(),
+                    encoding: TextEncodingChoice::Auto,
+                },
+            ]
+        );
+        assert_eq!(
+            format_text_encoding_rules(&parsed),
+            "*.TXT=gb18030, legacy/*.log=shift-jis, *.md=auto"
+        );
+        assert!(parse_text_encoding_rules("  , ; \n").unwrap().is_empty());
+        assert_eq!(
+            TextEncodingChoice::from_name("GBK"),
+            Some(TextEncodingChoice::Gb18030)
+        );
+        assert_eq!(
+            TextEncodingChoice::from_name("windows1252"),
+            Some(TextEncodingChoice::Windows1252)
+        );
+        assert_eq!(TextEncodingChoice::from_name("latin-9"), None);
+
+        for (input, expected) in [
+            ("*.txt", "expected PATTERN=ENCODING"),
+            ("=gbk", "non-empty glob pattern"),
+            ("*.txt=latin-9", "invalid encoding"),
+            ("[=gbk", "invalid text encoding rule pattern"),
+        ] {
+            let error = parse_text_encoding_rules(input).unwrap_err().to_string();
+            assert!(error.contains(expected), "input {input:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn per_file_encoding_rules_choose_codecs_by_path_and_first_match() {
+        let left = TempDir::new("encoding-rules-left");
+        let right = TempDir::new("encoding-rules-right");
+        let plain = [b'A', 0, b'B', 0];
+        let with_bom = [0xFF, 0xFE, b'A', 0, b'B', 0];
+        left.write("legacy/note.txt", &plain);
+        right.write("legacy/note.txt", &with_bom);
+        left.write("plain/note.txt", &plain);
+        right.write("plain/note.txt", &with_bom);
+
+        let bytes = compare_folders_default(&left.path, &right.path).unwrap();
+        // Two shared directories count as identical; both files differ by bytes.
+        assert_eq!(bytes.stats.identical, 2);
+        assert_eq!(bytes.stats.different, 2);
+
+        let rules = parse_text_encoding_rules("legacy/*.txt=utf-16le, *.txt=gb18030").unwrap();
+        let by_rule = compare_folders(
+            &left.path,
+            &right.path,
+            &FolderOptions {
+                text_encoding_rules: rules.clone(),
+                ..FolderOptions::default()
+            },
+        )
+        .unwrap();
+        let kind_of = |comparison: &FolderComparison, path: &str| {
+            comparison
+                .entries
+                .iter()
+                .find(|entry| entry.relative_path == path)
+                .unwrap()
+                .kind
+        };
+        assert_eq!(kind_of(&by_rule, "legacy/note.txt"), EntryKind::Identical);
+        assert_eq!(kind_of(&by_rule, "plain/note.txt"), EntryKind::Different);
+
+        // First matching rule wins: generic *.txt before the specific path rule
+        // makes the legacy file decode as GB18030 and differ.
+        let reversed = parse_text_encoding_rules("*.txt=gb18030, legacy/*.txt=utf-16le").unwrap();
+        let reversed_comparison = compare_folders(
+            &left.path,
+            &right.path,
+            &FolderOptions {
+                text_encoding_rules: reversed,
+                ..FolderOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            kind_of(&reversed_comparison, "legacy/note.txt"),
+            EntryKind::Different
+        );
+
+        // A per-file `auto` rule opts that file out of the folder-wide UTF-16
+        // decoding and returns to byte-exact comparison.
+        let optout = parse_text_encoding_rules("plain/*.txt=auto").unwrap();
+        let optout_comparison = compare_folders(
+            &left.path,
+            &right.path,
+            &FolderOptions {
+                text_encoding: TextEncodingChoice::Utf16Le,
+                text_encoding_rules: optout,
+                ..FolderOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            kind_of(&optout_comparison, "legacy/note.txt"),
+            EntryKind::Identical
+        );
+        assert_eq!(
+            kind_of(&optout_comparison, "plain/note.txt"),
+            EntryKind::Different
+        );
+    }
+
+    #[test]
+    fn rename_detection_decodes_each_side_with_its_matching_rule() {
+        let left = TempDir::new("encoding-rules-rename-left");
+        let right = TempDir::new("encoding-rules-rename-right");
+        let gbk_chinese = [0xD6, 0xD0, 0xCE, 0xC4];
+        let utf8_chinese = "中文".as_bytes();
+        left.write("old.gbk", &gbk_chinese);
+        right.write("new.utf8", utf8_chinese);
+
+        let plain = FolderOptions::default().with_detect_renames(true);
+        let before = compare_folders(&left.path, &right.path, &plain).unwrap();
+        assert_eq!(before.stats.renamed, 0);
+        assert_eq!(before.stats.left_only, 1);
+        assert_eq!(before.stats.right_only, 1);
+
+        let options = FolderOptions {
+            detect_renames: true,
+            text_encoding_rules: parse_text_encoding_rules("*.gbk=gb18030, *.utf8=utf-8").unwrap(),
+            ..FolderOptions::default()
+        };
+        let after = compare_folders(&left.path, &right.path, &options).unwrap();
+        assert_eq!(after.stats.renamed, 1);
+        assert_eq!(after.stats.left_only, 0);
+        assert_eq!(after.stats.right_only, 0);
+        assert_eq!(after.entries.len(), 1);
+        assert_eq!(after.entries[0].relative_path, "old.gbk → new.utf8");
+        assert_eq!(after.entries[0].kind, EntryKind::Renamed);
     }
 }

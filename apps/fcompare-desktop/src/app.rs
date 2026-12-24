@@ -755,7 +755,7 @@ impl FCompareApp {
                     app.left_path.clear();
                     app.right_path = right.display().to_string();
                     app.results = None;
-                    app.error = Some("尚未选择左侧文件：请先在资源管理器中右键一个文件，选择“选择左侧文件用于 fcompare 比较”。".into());
+                    app.error = Some("尚未选择左侧文件：请先在资源管理器中右键一个文件，选择“选择左侧文件用于 Fcompare 比较”。".into());
                     app.show_input = true;
                 }
             }
@@ -2667,7 +2667,7 @@ impl FCompareApp {
                     ui.text(summary).font_semibold();
                     if sync.outcome.is_none() && plan.has_destructive_actions() {
                         let warning = if sync.backup_enabled {
-                            "重命名、覆盖和删除会立即修改文件。安全快照可在离开此文件夹视图或关闭 fcompare 前撤销整个同步。"
+                            "重命名、覆盖和删除会立即修改文件。安全快照可在离开此文件夹视图或关闭 Fcompare 前撤销整个同步。"
                         } else {
                             "当前同步未启用安全快照：此处的重命名、覆盖和删除无法恢复。"
                         };
@@ -3193,7 +3193,7 @@ impl FCompareApp {
             let history = &mut self.text_history;
             ui.dialog("text-history").title("文本恢复点").children(|ui| {
                 ui.text(
-                    "此处列出文本编辑和写入前保存的安全副本，最新在前。恢复会用该安全副本的精确字节替换所选文件，即使重启 fcompare 后也可恢复。其他文件和恢复点不会改变。",
+                    "此处列出文本编辑和写入前保存的安全副本，最新在前。恢复会用该安全副本的精确字节替换所选文件，即使重启 Fcompare 后也可恢复。其他文件和恢复点不会改变。",
                 )
                 .muted();
                 if history.records.is_empty() {

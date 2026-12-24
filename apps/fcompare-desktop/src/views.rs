@@ -7,7 +7,7 @@ use cpui::{Color, FileDialog, Font, IconName, Key, Painter, Rect, Scrollbar, Siz
 use fcompare_core::{
     ArchiveComparison, ArchiveComparisonEntry, ArchiveEntry, ArchiveEntryKind, CompareMode,
     EntryKind, FolderComparison, RowKind, Segment, TextComparison, TextEncodingChoice, TextRow,
-    TextTransferDirection, ViewFilter,
+    TextTransferDirection, ViewFilter, format_text_encoding_rules, parse_text_encoding_rules,
 };
 
 use crate::app::{FCompareApp, Results, TextEditSide, mode_icon};
@@ -667,6 +667,46 @@ pub fn input_card(ui: &mut Ui<'_>, app: &mut FCompareApp, pal: &Palette) {
                         if ui.select(&mut encoding, &choices).changed() {
                             app.session.folder.text_encoding = encoding;
                             changed = true;
+                        }
+                    });
+                    ui.column().w_fill().gap(4.0).children(|ui| {
+                        ui.text("按文件编码规则（glob=编码，逗号/分号/换行分隔；按顺序先匹配先用；未匹配沿用上方文本编码）")
+                            .text_sm()
+                            .muted();
+                        if app.session.folder_encoding_rules_draft.is_empty()
+                            && !app.session.folder.text_encoding_rules.is_empty()
+                        {
+                            app.session.folder_encoding_rules_draft =
+                                format_text_encoding_rules(&app.session.folder.text_encoding_rules);
+                        }
+                        let mut draft = app.session.folder_encoding_rules_draft.clone();
+                        if ui
+                            .text_input(&mut draft)
+                            .placeholder("例如 *.u16=utf-16le, legacy/*.gbk=gb18030, *.utf8=utf-8")
+                            .w_fill()
+                            .changed()
+                        {
+                            app.session.folder_encoding_rules_draft = draft.clone();
+                            if let Ok(rules) = parse_text_encoding_rules(&draft) {
+                                app.session.folder.text_encoding_rules = rules;
+                                changed = true;
+                            }
+                        }
+                        match parse_text_encoding_rules(&app.session.folder_encoding_rules_draft) {
+                            Ok(rules) if app.session.folder_encoding_rules_draft.trim().is_empty() => {
+                                if !app.session.folder.text_encoding_rules.is_empty() {
+                                    app.session.folder.text_encoding_rules = rules;
+                                    changed = true;
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(error) => {
+                                ui.text(format!(
+                                    "编码规则无效（当前比较仍使用上一次有效的规则）：{error}"
+                                ))
+                                .text_sm()
+                                .text_color(pal.rose);
+                            }
                         }
                     });
                 }

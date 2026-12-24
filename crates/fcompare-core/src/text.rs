@@ -55,6 +55,38 @@ impl TextEncodingChoice {
         }
     }
 
+    /// Canonical CLI/config spelling used when serializing encoding rules.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Utf8 => "utf-8",
+            Self::Utf16Le => "utf-16le",
+            Self::Utf16Be => "utf-16be",
+            Self::Gb18030 => "gb18030",
+            Self::Big5 => "big5",
+            Self::ShiftJis => "shift-jis",
+            Self::EucKr => "euc-kr",
+            Self::Windows1252 => "windows-1252",
+        }
+    }
+
+    /// Parses a user-supplied encoding name or alias (case/underscore tolerant).
+    pub fn from_name(value: &str) -> Option<Self> {
+        let normalized = value.trim().to_ascii_lowercase().replace('_', "-");
+        Some(match normalized.as_str() {
+            "auto" => Self::Auto,
+            "utf-8" | "utf8" => Self::Utf8,
+            "utf-16le" | "utf-16-le" | "utf16le" => Self::Utf16Le,
+            "utf-16be" | "utf-16-be" | "utf16be" => Self::Utf16Be,
+            "gb18030" | "gbk" => Self::Gb18030,
+            "big5" => Self::Big5,
+            "shift-jis" | "shift_jis" | "sjis" => Self::ShiftJis,
+            "euc-kr" | "euckr" => Self::EucKr,
+            "windows-1252" | "windows1252" | "cp1252" => Self::Windows1252,
+            _ => return None,
+        })
+    }
+
     fn encoding_rs(self) -> Option<&'static encoding_rs::Encoding> {
         match self {
             Self::Auto => None,

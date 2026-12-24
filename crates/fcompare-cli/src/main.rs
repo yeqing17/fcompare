@@ -274,6 +274,9 @@ struct Cli {
     /// Text/folder: encoding for both inputs (auto, utf-8, utf-16le, utf-16be, gb18030, big5, shift-jis, euc-kr, windows-1252)
     #[arg(long, value_name = "ENCODING")]
     text_encoding: Option<String>,
+    /// Folder/sync: per-file encoding rule GLOB=ENCODING (repeatable or comma/semicolon separated); first match wins, e.g. "*.gbk=gb18030,*.utf8=utf-8"
+    #[arg(long = "text-encoding-rule", value_name = "GLOB=ENCODING")]
+    text_encoding_rules: Vec<String>,
     /// Context lines around unchanged regions in the unified diff
     #[arg(long, default_value_t = 3)]
     context: usize,
@@ -846,6 +849,11 @@ fn run(cli: &Cli) -> Result<Outcome> {
             "--text-encoding is only valid for text and folder comparisons".to_owned(),
         ));
     }
+    if !cli.text_encoding_rules.is_empty() && mode != CompareMode::Folder {
+        return Err(Error::Message(
+            "--text-encoding-rule is only valid for folder comparisons and sync".to_owned(),
+        ));
+    }
     if !cli.align_anchors.is_empty() && mode != CompareMode::Text {
         return Err(Error::Message(
             "--align-anchor is only valid for text comparisons".to_owned(),
@@ -1088,6 +1096,8 @@ fn run(cli: &Cli) -> Result<Outcome> {
 }
 
 fn folder_options(cli: &Cli) -> Result<FolderOptions> {
+    let text_encoding_rules =
+        fcompare_core::parse_text_encoding_rules(&cli.text_encoding_rules.join(","))?;
     Ok(FolderOptions {
         recursive: !cli.no_recursive,
         include_hidden: cli.include_hidden,
@@ -1098,6 +1108,7 @@ fn folder_options(cli: &Cli) -> Result<FolderOptions> {
         include: cli.include.clone(),
         detect_renames: cli.detect_renames,
         text_encoding: parse_text_encoding(cli.text_encoding.as_deref().unwrap_or("auto"))?,
+        text_encoding_rules,
         ..FolderOptions::default()
     })
 }
@@ -3371,6 +3382,94 @@ mod tests {
         .expect("folder text encoding should parse");
         let options = folder_options(&cli).unwrap();
         assert_eq!(options.text_encoding, TextEncodingChoice::Utf16Le);
+    }
+
+    #[test]
+    fn folder_text_encoding_rules_are_parsed_and_forwarded() {
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "folder",
+            "--text-encoding-rule",
+            "legacy/*.txt=utf-16le",
+            "--text-encoding-rule",
+            "*.gbk=gb18030;*.utf8=utf-8",
+            "left",
+            "right",
+        ])
+        .expect("folder text encoding rules should parse");
+        let options = folder_options(&cli).unwrap();
+        assert_eq!(options.text_encoding_rules.len(), 3);
+        assert_eq!(options.text_encoding_rules[0].pattern, "legacy/*.txt");
+        assert_eq!(
+            options.text_encoding_rules[0].encoding,
+            TextEncodingChoice::Utf16Le
+        );
+        assert_eq!(
+            options.text_encoding_rules[1].encoding,
+            TextEncodingChoice::Gb18030
+        );
+        assert_eq!(
+            options.text_encoding_rules[2].encoding,
+            TextEncodingChoice::Utf8
+        );
+    }
+
+    #[test]
+    fn folder_encoding_rule_is_rejected_outside_folder_mode() {
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "text",
+            "--text-encoding-rule",
+            "*.txt=gb18030",
+            "left.txt",
+            "right.txt",
+        ])
+        .unwrap();
+        let error = match run(&cli) {
+            Ok(_) => panic!("encoding rule outside folder mode should be rejected"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.contains("--text-encoding-rule is only valid for folder comparisons and sync"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn folder_encoding_rule_changes_cli_comparison_result() {
+        let dir = scratch_dir("encoding-rule-cli");
+        let left = dir.join("left");
+        let right = dir.join("right");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::create_dir_all(&right).unwrap();
+        std::fs::write(left.join("note.u16"), [b'A', 0, b'B', 0]).unwrap();
+        std::fs::write(right.join("note.u16"), [0xFF, 0xFE, b'A', 0, b'B', 0]).unwrap();
+
+        let plain = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "folder",
+            left.to_str().unwrap(),
+            right.to_str().unwrap(),
+        ])
+        .unwrap();
+        assert!(!run(&plain).unwrap().identical);
+
+        let with_rule = Cli::try_parse_from([
+            "fcompare",
+            "--mode",
+            "folder",
+            "--text-encoding-rule",
+            "*.u16=utf-16le",
+            left.to_str().unwrap(),
+            right.to_str().unwrap(),
+        ])
+        .unwrap();
+        let outcome = run(&with_rule).unwrap();
+        assert!(outcome.identical);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

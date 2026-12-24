@@ -47,7 +47,8 @@ pub use archive::{
 pub use error::{Error, Result};
 pub use folder::{
     Direction, EntryKind, FileInfo, FolderComparison, FolderEntry, FolderOptions, FolderStats,
-    compare_folders, compare_folders_default,
+    TextEncodingRule, compare_folders, compare_folders_default, format_text_encoding_rules,
+    parse_text_encoding_rules,
 };
 pub use hex::{HexComparison, compare_bytes, compare_hex_files};
 pub use image_compare::{
