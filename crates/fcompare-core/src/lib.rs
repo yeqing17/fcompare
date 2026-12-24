@@ -38,11 +38,13 @@ pub mod version;
 pub mod xlsx;
 
 pub use archive::{
-    ARCHIVE_PREVIEW_LIMIT, ArchiveComparison, ArchiveComparisonEntry, ArchiveEntry,
-    ArchiveEntryKind, ArchiveEntryPreview, ArchiveExtractAllOutcome, ArchivePreviewKind,
-    ArchiveStats, compare_archives, extract_archive_all, extract_archive_entry, list_archive,
-    parse_zip, preview_archive_bytes, preview_archive_entry, read_archive_entry,
-    read_archive_entry_bytes,
+    ARCHIVE_DEFAULT_MAX_COMPRESSION_RATIO, ARCHIVE_DEFAULT_MAX_ENTRIES,
+    ARCHIVE_DEFAULT_MAX_ENTRY_BYTES, ARCHIVE_DEFAULT_MAX_TOTAL_BYTES, ARCHIVE_PREVIEW_LIMIT,
+    ArchiveComparison, ArchiveComparisonEntry, ArchiveEntry, ArchiveEntryKind, ArchiveEntryPreview,
+    ArchiveExtractAllOutcome, ArchiveExtractLimits, ArchivePreviewKind, ArchiveStats,
+    compare_archives, extract_archive_all, extract_archive_all_with_limits, extract_archive_entry,
+    list_archive, parse_zip, preview_archive_bytes, preview_archive_entry, read_archive_entry,
+    read_archive_entry_bytes, read_archive_entry_bytes_with_limit,
 };
 pub use error::{Error, Result};
 pub use folder::{

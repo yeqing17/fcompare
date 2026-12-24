@@ -24,7 +24,7 @@ Fcompare 用 Rust + [CPUI](https://cpui.io/) 把常用对照工具收进一个�
 | --- | --- |
 | 文本比较 | 行/词级差异、EOL 提示；忽略大小写、空白、空行、换行风格及自定义通配/正则行；手动对齐锚点（强制指定左行与右行同行配对，锚点之间独立 diff，CLI 支持 `--align-anchor LEFT:RIGHT`）；行内筛选、`.*` 正则筛选；全量/差异/相同/上下文/次要五种视图；16 种语言语法高亮（Rust/Python/JS/TS/C/C++/C#/Java/Go/TOML/JSON/XML-HTML/CSS/SQL/Shell/YAML/INI，自动按扩展名识别或手动指定，可与词级差异背景叠加，随会话持久化）；逐 hunk 写回、撤销/重做、单行与全文编辑、补丁生成与严格应用、安全副本和跨重启恢复点（可显式保留最新 1/5/10/20 份并清理旧记录）；支持 UTF-8、UTF-16、GBK、Big5、Shift_JIS 等编码 |
 | 文件夹比较 | 递归、隐藏文件、按内容或快速比较、包含/排除 glob、时间容差、按文本编码比较并按文件 glob 指定逐文件编码（左右两侧可分别按扩展名解码）；可选探测重命名；单向镜像和双向较新覆盖同步（确认后执行，写前快照、Undo、恢复点管理） |
-| ZIP 归档 | 只读比较目录条目；条目预览、校验单个导出、整个归档安全提取 |
+| ZIP 归档 | 只读比较目录条目；条目预览、校验单个导出、整包安全提取（默认最多 10000 条目 / 单文件 256 MiB / 总量 1 GiB / 压缩比 1000:1；拒绝 Zip Slip、保留设备名、大小写冲突及文件/目录冲突） |
 | 表格比较 | CSV / TSV / JSON / JSON Lines / XLSX（可选工作表）；按 CSV 引号语义自动检测分隔符（忽略带引号字段内的分隔符，支持双引号转义与表头内换行）；表头、键列、比较列、忽略列、记录明细；可按表头名称对齐列并支持手动列名映射（如 `qty=quantity, id=UID`）；数值绝对/相对容差、按列阈值和覆盖；启用容差时识别千分位与 `%`；可选把 ISO 日期时间按 UTC 瞬间比较（容差按秒计）；XLSX 日期样式序列在开启时按 ISO 瞬间比较 |
 | 三路合并 | 自动合并非冲突区；逐冲突选左/右/两者/基线，或直接编辑完整结果并保存 |
 | 图像比较 | 像素差异、通道容差、忽略 alpha、缩放 50%–200%、平移与适配；手动或自动像素对齐偏移（画布并集扩展，搜索半径可调）与对齐后左图/右图/差异叠加图导出（支持 PNG、JPEG、BMP、WebP 格式互转与可选 `X,Y,宽,高` 矩形裁剪）；按 EXIF 方向自动校正，显示亮度直方图、格式、解码色彩、位深、方向和文件大小 |
@@ -93,7 +93,7 @@ fcompare-cli --mode image --image-auto-align --image-crop 4,3,120,80 --image-dif
 fcompare-cli --mode image --image-auto-align --image-offset-search-radius 24 shifted-left.png shifted-right.png
 fcompare-cli --mode image --image-offset-x 12 --image-offset-y -4 --image-diff-out diff.png shifted-left.png shifted-right.png
 fcompare-cli --mode archive left.zip right.zip
-fcompare-cli extract-all left.zip out/expanded
+fcompare-cli extract-all left.zip out/expanded --max-entries 10000 --max-entry-bytes 268435456 --max-total-bytes 1073741824 --max-compression-ratio 1000
 fcompare-cli extract-cover left.mp3 out/cover.png
 
 # 多版本升序排名（默认自动识别 SemVer / 自然排序）
@@ -129,7 +129,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --quiet
 ```
 
-当前共 **289 个测试**：核心 229、CLI 40、桌面 20。`push` 到 `main` 或 PR 时，[ci.yml](.github/workflows/ci.yml) 在 `windows-latest` 上执行以上检查并分别构建桌面端与 CLI；推送 `v*` 标签时，[release.yml](.github/workflows/release.yml) 校验版本、测试、构建并发布桌面端/CLI exe、ZIP 与 `SHA256SUMS`。示例：
+当前共 **295 个测试**：核心 234、CLI 41、桌面 20。`push` 到 `main` 或 PR 时，[ci.yml](.github/workflows/ci.yml) 在 `windows-latest` 上执行以上检查并分别构建桌面端与 CLI；推送 `v*` 标签时，[release.yml](.github/workflows/release.yml) 校验版本、测试、构建并发布桌面端/CLI exe、ZIP 与 `SHA256SUMS`。示例：
 
 ```bash
 git tag v0.1.0

@@ -4,6 +4,12 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 use fcompare_core::mp3::inspect_mp3_file;
 use fcompare_core::{
+    ARCHIVE_DEFAULT_MAX_COMPRESSION_RATIO, ARCHIVE_DEFAULT_MAX_ENTRIES,
+    ARCHIVE_DEFAULT_MAX_ENTRY_BYTES, ARCHIVE_DEFAULT_MAX_TOTAL_BYTES, ArchiveExtractLimits,
+    apply_unified_patch, extract_archive_all_with_limits, extract_archive_entry, list_archive,
+    write_text_preserving_encoding_with_backup,
+};
+use fcompare_core::{
     CompareMode, Error, FolderOptions, ImageCompareOptions, Report, ReportFormat, Result,
     TableCompareOptions, TextCompareOptions, TextEncodingChoice, VersionScheme, compare_archives,
     compare_folders, compare_images, compare_mp3, compare_table_files, compare_text_with,
@@ -19,10 +25,6 @@ use fcompare_core::{
 use fcompare_core::{
     TextBackupRecord, list_text_backup_records, prune_text_backups, restore_text_backup,
     text_backup_prune_candidates,
-};
-use fcompare_core::{
-    apply_unified_patch, extract_archive_all, extract_archive_entry, list_archive,
-    write_text_preserving_encoding_with_backup,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -114,13 +116,25 @@ enum Command {
     },
     /// Extract every file entry of a ZIP archive into a new or empty folder
     #[command(
-        long_about = "Extract every file entry of a ZIP archive into a new or empty folder.\n\nAll entry paths are validated before anything is created: absolute paths, drive prefixes, empty components and .. components are refused so an archive cannot write outside OUTPUT_DIR. The destination must be new or an existing empty directory. Each file is inflated and CRC32-checked before it is written."
+        long_about = "Extract every file entry of a ZIP archive into a new or empty folder.\n\nAll entry paths, collisions, compression methods and expansion limits are validated before anything is created. Unsafe paths, Windows-reserved device names, case-insensitive collisions and file/folder conflicts are refused, and entry count, per-file size, total uncompressed size and deflated expansion ratio are bounded. Defaults: 10000 entries, 256 MiB per file, 1 GiB total, 1000:1 ratio. The destination must be new or an existing empty directory. Each file is inflated with a bounded reader and CRC32-checked before it is written; a payload corrupted part-way through can leave earlier entries in place."
     )]
     ExtractAll {
         /// ZIP archive to read
         archive: PathBuf,
         /// New or existing empty directory to receive the files
         output_dir: PathBuf,
+        /// Maximum number of archive entries including implicit folders
+        #[arg(long, default_value_t = ARCHIVE_DEFAULT_MAX_ENTRIES)]
+        max_entries: usize,
+        /// Maximum uncompressed bytes for any one extracted file
+        #[arg(long, default_value_t = ARCHIVE_DEFAULT_MAX_ENTRY_BYTES)]
+        max_entry_bytes: u64,
+        /// Maximum total uncompressed bytes written by this extraction
+        #[arg(long, default_value_t = ARCHIVE_DEFAULT_MAX_TOTAL_BYTES)]
+        max_total_bytes: u64,
+        /// Maximum uncompressed/compressed ratio for deflated entries; 0 disables the ratio check
+        #[arg(long, default_value_t = ARCHIVE_DEFAULT_MAX_COMPRESSION_RATIO)]
+        max_compression_ratio: u64,
     },
     /// Save the first embedded ID3 APIC/PIC cover from an MP3
     #[command(
@@ -237,7 +251,7 @@ enum Command {
     name = "fcompare",
     version,
     about = "Fcompare — featherweight compare toolbox",
-    long_about = "Fcompare — a fast, native compare toolbox: text, folders, ZIP archives, tables, images, hex, MP3 and versions.\n\nExit codes: 0 = identical, clean merge, or the patch/extraction succeeded; 1 = differences found or conflicts remain in a merge; 2 = error or invalid usage.\n\nText comparisons can write their unified diff to a file with --patch-out <PATH>.\nUse `fcompare merge <BASE> <LEFT> <RIGHT> [--output <PATH>]` for a three-way text merge.\nUse `fcompare patch <TARGET> <PATCH> [--output <PATH> | --in-place]` to preview or strictly apply a unified diff.\nUse `fcompare extract <ARCHIVE> <ENTRY> <OUTPUT> [--force]` to save one verified ZIP entry.\nUse `fcompare extract-all <ARCHIVE> <OUTPUT_DIR>` to extract every file entry into a new or empty folder.\nUse `fcompare extract-cover <MP3> <OUTPUT> [--force]` to save the first embedded ID3 cover as its original image bytes.\nUse `fcompare sync <LEFT_DIR> <RIGHT_DIR> [--direction left-to-right|right-to-left|both-ways] [--apply]` to preview or safely apply a folder sync.\nUse `fcompare backups [--backup-dir <DIR>]` and `fcompare restore <GROUP_OR_SNAPSHOT> [--backup-dir <DIR>] [--apply]` to list and restore saved sync snapshots.\nUse `fcompare text-backups [--backup-dir <DIR>]` and `fcompare text-restore <INDEX_OR_BACKUP_NAME> [--backup-dir <DIR>] [--apply]` to list and restore saved text safety copies.\nFolder comparisons can label byte-identical one-sided files as renamed with --detect-renames. Repeatable --include and --exclude globs filter folder and sync file entries.\nTable mode also compares JSON arrays of objects, JSON Lines, and XLSX worksheets (first sheet by default; use --xlsx-sheet to select another; read-only). Numeric table cells can ignore differences within --numeric-tolerance, optionally limited to --numeric-tolerance-columns; add --relative-numeric-tolerance for scale-relative comparison. --numeric-tolerance-overrides COLUMN=TOLERANCE,... gives individual columns their own absolute threshold; --relative-numeric-tolerance-overrides COLUMN=TOLERANCE,... sets per-column relative thresholds. When a numeric tolerance is active, grouped thousands (1,234.50) and trailing percentages (12.5%) are understood.\nUse --parse-dates to compare ISO-8601-like date/time table cells by UTC instant; when dates are parsed, numeric tolerances apply to the difference in seconds.\nUse --align-columns-by-name to align right-hand table columns to the left header order; unmatched right columns are appended and missing columns compare as empty.",
+    long_about = "Fcompare — a fast, native compare toolbox: text, folders, ZIP archives, tables, images, hex, MP3 and versions.\n\nExit codes: 0 = identical, clean merge, or the patch/extraction succeeded; 1 = differences found or conflicts remain in a merge; 2 = error or invalid usage.\n\nText comparisons can write their unified diff to a file with --patch-out <PATH>.\nUse `fcompare merge <BASE> <LEFT> <RIGHT> [--output <PATH>]` for a three-way text merge.\nUse `fcompare patch <TARGET> <PATCH> [--output <PATH> | --in-place]` to preview or strictly apply a unified diff.\nUse `fcompare extract <ARCHIVE> <ENTRY> <OUTPUT> [--force]` to save one verified ZIP entry.\nUse `fcompare extract-all <ARCHIVE> <OUTPUT_DIR> [--max-entries N] [--max-entry-bytes BYTES] [--max-total-bytes BYTES] [--max-compression-ratio N]` to extract every file entry into a new or empty folder with validated paths and bounded expansion.\nUse `fcompare extract-cover <MP3> <OUTPUT> [--force]` to save the first embedded ID3 cover as its original image bytes.\nUse `fcompare sync <LEFT_DIR> <RIGHT_DIR> [--direction left-to-right|right-to-left|both-ways] [--apply]` to preview or safely apply a folder sync.\nUse `fcompare backups [--backup-dir <DIR>]` and `fcompare restore <GROUP_OR_SNAPSHOT> [--backup-dir <DIR>] [--apply]` to list and restore saved sync snapshots.\nUse `fcompare text-backups [--backup-dir <DIR>]` and `fcompare text-restore <INDEX_OR_BACKUP_NAME> [--backup-dir <DIR>] [--apply]` to list and restore saved text safety copies.\nFolder comparisons can label byte-identical one-sided files as renamed with --detect-renames. Repeatable --include and --exclude globs filter folder and sync file entries.\nTable mode also compares JSON arrays of objects, JSON Lines, and XLSX worksheets (first sheet by default; use --xlsx-sheet to select another; read-only). Numeric table cells can ignore differences within --numeric-tolerance, optionally limited to --numeric-tolerance-columns; add --relative-numeric-tolerance for scale-relative comparison. --numeric-tolerance-overrides COLUMN=TOLERANCE,... gives individual columns their own absolute threshold; --relative-numeric-tolerance-overrides COLUMN=TOLERANCE,... sets per-column relative thresholds. When a numeric tolerance is active, grouped thousands (1,234.50) and trailing percentages (12.5%) are understood.\nUse --parse-dates to compare ISO-8601-like date/time table cells by UTC instant; when dates are parsed, numeric tolerances apply to the difference in seconds.\nUse --align-columns-by-name to align right-hand table columns to the left header order; unmatched right columns are appended and missing columns compare as empty.",
     arg_required_else_help = true
 )]
 struct Cli {
@@ -1682,14 +1696,19 @@ fn run_extract(
     Ok(())
 }
 
-fn run_extract_all(archive: &Path, output_dir: &Path) -> std::result::Result<(), String> {
-    let outcome = extract_archive_all(archive, output_dir).map_err(|error| {
-        format!(
-            "could not extract all entries of {} into {}: {error}",
-            archive.display(),
-            output_dir.display()
-        )
-    })?;
+fn run_extract_all(
+    archive: &Path,
+    output_dir: &Path,
+    limits: ArchiveExtractLimits,
+) -> std::result::Result<(), String> {
+    let outcome =
+        extract_archive_all_with_limits(archive, output_dir, limits).map_err(|error| {
+            format!(
+                "could not extract all entries of {} into {}: {error}",
+                archive.display(),
+                output_dir.display()
+            )
+        })?;
     eprintln!(
         "fcompare: extracted {} files and {} folders ({} bytes) → {}",
         outcome.files,
@@ -1929,9 +1948,19 @@ fn main() -> ExitCode {
     if let Some(Command::ExtractAll {
         archive,
         output_dir,
+        max_entries,
+        max_entry_bytes,
+        max_total_bytes,
+        max_compression_ratio,
     }) = &cli.command
     {
-        return match run_extract_all(archive, output_dir) {
+        let limits = ArchiveExtractLimits {
+            max_entries: *max_entries,
+            max_entry_bytes: *max_entry_bytes,
+            max_total_bytes: *max_total_bytes,
+            max_compression_ratio: *max_compression_ratio,
+        };
+        return match run_extract_all(archive, output_dir, limits) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("fcompare: {message}");
@@ -3545,5 +3574,165 @@ mod tests {
             error.contains("has no embedded ID3 APIC/PIC cover"),
             "{error}"
         );
+    }
+
+    fn test_crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFF_u32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            }
+        }
+        crc ^ 0xFFFF_FFFF
+    }
+
+    /// Builds a minimal stored (uncompressed) ZIP archive for CLI extraction tests.
+    fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, data) in entries {
+            let offset = out.len() as u32;
+            let name = name.as_bytes();
+            let crc = test_crc32(data);
+            out.extend_from_slice(&0x0403_4B50_u32.to_le_bytes());
+            out.extend_from_slice(&20_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(name);
+            out.extend_from_slice(data);
+
+            central.extend_from_slice(&0x0201_4B50_u32.to_le_bytes());
+            central.extend_from_slice(&20_u16.to_le_bytes());
+            central.extend_from_slice(&20_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name);
+        }
+        let central_offset = out.len() as u32;
+        let central_size = central.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&0x0605_4B50_u32.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&central_size.to_le_bytes());
+        out.extend_from_slice(&central_offset.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn extract_all_command_forwards_limits_and_refuses_unsafe_archives() {
+        let dir = scratch_dir("extract-all-limits");
+        let archive = dir.join("ok.zip");
+        std::fs::write(
+            &archive,
+            stored_zip(&[("a.txt", b"hello"), ("b.txt", b"world")]),
+        )
+        .unwrap();
+        let archive_text = archive.to_str().unwrap();
+        let output = dir.join("out");
+        let output_text = output.to_str().unwrap();
+
+        let cli = Cli::try_parse_from(["fcompare", "extract-all", archive_text, output_text])
+            .expect("extract-all with defaults should parse");
+        match cli.command {
+            Some(Command::ExtractAll {
+                max_entries,
+                max_entry_bytes,
+                max_total_bytes,
+                max_compression_ratio,
+                ..
+            }) => {
+                assert_eq!(max_entries, ARCHIVE_DEFAULT_MAX_ENTRIES);
+                assert_eq!(max_entry_bytes, ARCHIVE_DEFAULT_MAX_ENTRY_BYTES);
+                assert_eq!(max_total_bytes, ARCHIVE_DEFAULT_MAX_TOTAL_BYTES);
+                assert_eq!(max_compression_ratio, ARCHIVE_DEFAULT_MAX_COMPRESSION_RATIO);
+            }
+            other => panic!("expected ExtractAll command, got {other:?}"),
+        }
+        run_extract_all(&archive, &output, ArchiveExtractLimits::default()).unwrap();
+        assert_eq!(std::fs::read(output.join("a.txt")).unwrap(), b"hello");
+        assert_eq!(std::fs::read(output.join("b.txt")).unwrap(), b"world");
+        std::fs::remove_dir_all(&output).unwrap();
+
+        let cli = Cli::try_parse_from([
+            "fcompare",
+            "extract-all",
+            archive_text,
+            output_text,
+            "--max-entries",
+            "1",
+            "--max-entry-bytes",
+            "8",
+            "--max-total-bytes",
+            "12",
+            "--max-compression-ratio",
+            "0",
+        ])
+        .expect("custom limits should parse");
+        let limits = match cli.command {
+            Some(Command::ExtractAll {
+                max_entries,
+                max_entry_bytes,
+                max_total_bytes,
+                max_compression_ratio,
+                ..
+            }) => {
+                assert_eq!(max_entries, 1);
+                assert_eq!(max_entry_bytes, 8);
+                assert_eq!(max_total_bytes, 12);
+                assert_eq!(max_compression_ratio, 0);
+                ArchiveExtractLimits {
+                    max_entries,
+                    max_entry_bytes,
+                    max_total_bytes,
+                    max_compression_ratio,
+                }
+            }
+            other => panic!("expected ExtractAll command, got {other:?}"),
+        };
+        let error = run_extract_all(&archive, &output, limits).unwrap_err();
+        assert!(error.contains("extraction limit of 1 entries"), "{error}");
+        assert!(!output.exists());
+
+        let entry_limits = ArchiveExtractLimits {
+            max_entry_bytes: 4,
+            ..ArchiveExtractLimits::default()
+        };
+        let error = run_extract_all(&archive, &output, entry_limits).unwrap_err();
+        assert!(error.contains("per-entry limit of 4 bytes"), "{error}");
+        assert!(!output.exists());
+
+        let unsafe_archive = dir.join("unsafe.zip");
+        std::fs::write(&unsafe_archive, stored_zip(&[("../escape.txt", b"no")])).unwrap();
+        let error =
+            run_extract_all(&unsafe_archive, &output, ArchiveExtractLimits::default()).unwrap_err();
+        assert!(error.contains("unsafe path"), "{error}");
+        assert!(!output.exists());
+        assert!(!dir.join("escape.txt").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

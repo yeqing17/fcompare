@@ -25,27 +25,50 @@ const LOCAL_SIGNATURE: u32 = 0x0403_4b50;
 const METHOD_STORED: u16 = 0;
 const METHOD_DEFLATED: u16 = 8;
 
+/// Default maximum number of ZIP entries (including implicit folders) that
+/// [`extract_archive_all`] and [`extract_archive_all_with_limits`] accept.
+pub const ARCHIVE_DEFAULT_MAX_ENTRIES: usize = 10_000;
+/// Default maximum uncompressed size of one entry read or extracted by the
+/// bounded archive helpers (256 MiB).
+pub const ARCHIVE_DEFAULT_MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+/// Default maximum total uncompressed size written by a full-archive
+/// extraction (1 GiB).
+pub const ARCHIVE_DEFAULT_MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
+/// Default maximum expansion ratio for deflated entries (uncompressed bytes
+/// per compressed byte). Set an [`ArchiveExtractLimits`] field to `0` to
+/// disable only the ratio check while keeping the size limits.
+pub const ARCHIVE_DEFAULT_MAX_COMPRESSION_RATIO: u64 = 1_000;
+
 fn corrupt(message: impl Into<String>) -> Error {
     Error::Message(format!("invalid ZIP archive: {}", message.into()))
 }
 
 fn u16_at(data: &[u8], at: usize) -> Result<u16> {
+    let end = at
+        .checked_add(2)
+        .ok_or_else(|| corrupt("archive offset is too large"))?;
     let bytes = data
-        .get(at..at + 2)
+        .get(at..end)
         .ok_or_else(|| corrupt("unexpected end of central directory"))?;
     Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
 }
 
 fn u32_at(data: &[u8], at: usize) -> Result<u32> {
+    let end = at
+        .checked_add(4)
+        .ok_or_else(|| corrupt("archive offset is too large"))?;
     let bytes = data
-        .get(at..at + 4)
+        .get(at..end)
         .ok_or_else(|| corrupt("unexpected end of central directory"))?;
     Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
 fn u64_at(data: &[u8], at: usize) -> Result<u64> {
+    let end = at
+        .checked_add(8)
+        .ok_or_else(|| corrupt("archive offset is too large"))?;
     let bytes = data
-        .get(at..at + 8)
+        .get(at..end)
         .ok_or_else(|| corrupt("unexpected end of ZIP64 field"))?;
     Ok(u64::from_le_bytes([
         bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
@@ -182,7 +205,10 @@ fn normalize_name(name: &str) -> String {
     while let Some(stripped) = name.strip_prefix("./") {
         name = stripped.to_owned();
     }
-    name.trim_start_matches('/').to_owned()
+    // Keep leading slashes: they make an absolute/UNC path visible to the
+    // extraction safety check instead of silently turning it into a relative
+    // path inside the destination folder.
+    name
 }
 
 fn zip64_extra(extra: &[u8], mut values: Zip64Need) -> Result<(u64, u64, u64)> {
@@ -460,8 +486,16 @@ fn compare_archive_entries(
 
 /// Read and verify one entry's bytes without extracting it to disk.
 pub fn read_archive_entry(path: &Path, entry: &ArchiveEntry) -> Result<Vec<u8>> {
+    read_archive_entry_with_limit(path, entry, ARCHIVE_DEFAULT_MAX_ENTRY_BYTES)
+}
+
+fn read_archive_entry_with_limit(
+    path: &Path,
+    entry: &ArchiveEntry,
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
     let data = fs::read(path).with_path(path)?;
-    read_archive_entry_bytes(&data, entry)
+    read_archive_entry_bytes_with_limit(&data, entry, max_bytes)
         .map_err(|error| Error::Message(format!("{}: {error}", path.display())))
 }
 
@@ -478,13 +512,22 @@ pub fn extract_archive_entry(
     entry: &ArchiveEntry,
     destination: &Path,
 ) -> Result<usize> {
+    extract_archive_entry_with_limit(path, entry, destination, ARCHIVE_DEFAULT_MAX_ENTRY_BYTES)
+}
+
+fn extract_archive_entry_with_limit(
+    path: &Path,
+    entry: &ArchiveEntry,
+    destination: &Path,
+    max_entry_bytes: u64,
+) -> Result<usize> {
     if entry.is_dir {
         return Err(Error::Message(format!(
             "archive entry {:?} is a directory and has no file content to extract",
             entry.path
         )));
     }
-    let bytes = read_archive_entry(path, entry)?;
+    let bytes = read_archive_entry_with_limit(path, entry, max_entry_bytes)?;
     if let Some(parent) = destination.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -505,6 +548,54 @@ pub struct ArchiveExtractAllOutcome {
     pub bytes: u64,
 }
 
+/// Safety limits enforced before an archive can write any file during
+/// [`extract_archive_all_with_limits`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArchiveExtractLimits {
+    /// Maximum number of entries including explicit and implicit folders.
+    pub max_entries: usize,
+    /// Maximum uncompressed size of any one extracted file.
+    pub max_entry_bytes: u64,
+    /// Maximum total uncompressed size of all extracted files.
+    pub max_total_bytes: u64,
+    /// Maximum `uncompressed_size / compressed_size` for deflated entries.
+    /// Set to `0` to disable only this ratio check.
+    pub max_compression_ratio: u64,
+}
+
+impl Default for ArchiveExtractLimits {
+    fn default() -> Self {
+        Self {
+            max_entries: ARCHIVE_DEFAULT_MAX_ENTRIES,
+            max_entry_bytes: ARCHIVE_DEFAULT_MAX_ENTRY_BYTES,
+            max_total_bytes: ARCHIVE_DEFAULT_MAX_TOTAL_BYTES,
+            max_compression_ratio: ARCHIVE_DEFAULT_MAX_COMPRESSION_RATIO,
+        }
+    }
+}
+
+fn reserved_windows_device_name(component: &str) -> bool {
+    let stem = component
+        .split('.')
+        .next()
+        .unwrap_or(component)
+        .trim_end_matches([' ', '.']);
+    let upper = stem.to_ascii_uppercase();
+    if matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    let Some(number) = upper
+        .strip_prefix("COM")
+        .or_else(|| upper.strip_prefix("LPT"))
+    else {
+        return false;
+    };
+    matches!(number, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+}
+
 fn archive_relative_path(entry_path: &str) -> Option<PathBuf> {
     let trimmed = entry_path.trim_end_matches('/');
     if trimmed.is_empty() || trimmed.contains('\0') {
@@ -518,6 +609,10 @@ fn archive_relative_path(entry_path: &str) -> Option<PathBuf> {
             || component.contains(':')
             || component.ends_with('.')
             || component.ends_with(' ')
+            || component
+                .chars()
+                .any(|ch| ch.is_control() || matches!(ch, '<' | '>' | '"' | '|' | '?' | '*'))
+            || reserved_windows_device_name(component)
         {
             return None;
         }
@@ -526,17 +621,50 @@ fn archive_relative_path(entry_path: &str) -> Option<PathBuf> {
     Some(relative)
 }
 
+fn entry_size_limit_error(entry: &ArchiveEntry, max_entry_bytes: u64) -> Error {
+    Error::Message(format!(
+        "archive entry {:?} needs {} uncompressed bytes, exceeding the per-entry limit of {} bytes",
+        entry.path, entry.uncompressed_size, max_entry_bytes
+    ))
+}
+
 /// Extract every file entry of a ZIP archive into an empty or new folder.
 ///
-/// All entry names are validated before the destination is created: absolute
-/// paths, drive prefixes, empty components and `..` components are rejected so
-/// an archive cannot write outside the chosen folder. The destination must be
-/// new, or an existing empty directory. Files are individually inflated and
-/// CRC32-checked before their own destination is written; directory entries
-/// are created as needed. A failure part-way through can leave the entries
-/// written before it in place, so review the reported error before retrying.
+/// This uses [`ArchiveExtractLimits::default`]. All entry names, destination
+/// collisions and expansion limits are validated before the destination is
+/// created: absolute paths, drive prefixes, empty components, `..` components,
+/// Windows-reserved device names and case-insensitive collisions are rejected.
+/// The destination must be new, or an existing empty directory. Files are
+/// individually inflated and CRC32-checked before their own destination is
+/// written; directory entries are created as needed. A corrupted payload found
+/// part-way through can still leave entries written before it in place, so
+/// review the reported error before retrying.
 pub fn extract_archive_all(path: &Path, destination: &Path) -> Result<ArchiveExtractAllOutcome> {
+    extract_archive_all_with_limits(path, destination, ArchiveExtractLimits::default())
+}
+
+/// Extract every file entry of a ZIP archive with explicit safety limits.
+///
+/// Entry count, path safety, case-insensitive collisions, file-versus-folder
+/// conflicts, encryption, compression method, per-entry size, total size and
+/// deflated expansion ratio are all checked before anything is written. Each
+/// entry read is also bounded to `limits.max_entry_bytes`, limiting memory use
+/// when an archive lies about its declared size. The destination must be new
+/// or an existing empty directory.
+pub fn extract_archive_all_with_limits(
+    path: &Path,
+    destination: &Path,
+    limits: ArchiveExtractLimits,
+) -> Result<ArchiveExtractAllOutcome> {
     let entries = list_archive(path)?;
+    if entries.len() > limits.max_entries {
+        return Err(Error::Message(format!(
+            "archive {} contains {} entries (including folders), exceeding the extraction limit of {} entries",
+            path.display(),
+            entries.len(),
+            limits.max_entries
+        )));
+    }
     let mut planned = Vec::with_capacity(entries.len());
     for entry in &entries {
         let relative = archive_relative_path(&entry.path).ok_or_else(|| {
@@ -546,6 +674,90 @@ pub fn extract_archive_all(path: &Path, destination: &Path) -> Result<ArchiveExt
             ))
         })?;
         planned.push((entry, relative));
+    }
+    let path_key = |relative: &Path| relative.to_string_lossy().replace('\\', "/").to_lowercase();
+    let mut kinds: BTreeMap<String, (bool, &str)> = BTreeMap::new();
+    for (entry, relative) in &planned {
+        let key = path_key(relative);
+        if let Some((_, other)) = kinds.get(&key) {
+            return Err(Error::Message(format!(
+                "archive entries {:?} and {:?} would collide at the same destination path on a case-insensitive filesystem",
+                other, entry.path
+            )));
+        }
+        kinds.insert(key, (entry.is_dir, entry.path.as_str()));
+    }
+    let file_keys: BTreeSet<String> = planned
+        .iter()
+        .filter(|(entry, _)| !entry.is_dir)
+        .map(|(_, relative)| path_key(relative))
+        .collect();
+    for (entry, relative) in &planned {
+        let key = path_key(relative);
+        let components: Vec<&str> = key.split('/').collect();
+        for depth in 1..components.len() {
+            let parent = components[..depth].join("/");
+            if file_keys.contains(&parent) {
+                return Err(Error::Message(format!(
+                    "archive entry {:?} would be extracted below {:?}, which is a file",
+                    entry.path, parent
+                )));
+            }
+        }
+    }
+    let mut total_bytes = 0_u64;
+    for (entry, _) in &planned {
+        if entry.is_dir {
+            continue;
+        }
+        if entry.encrypted {
+            return Err(Error::Message(format!(
+                "archive entry {:?} is encrypted and cannot be extracted",
+                entry.path
+            )));
+        }
+        if !matches!(entry.method, METHOD_STORED | METHOD_DEFLATED) {
+            return Err(Error::Message(format!(
+                "archive entry {:?} uses unsupported compression method {}",
+                entry.path, entry.method
+            )));
+        }
+        if entry.uncompressed_size > limits.max_entry_bytes {
+            return Err(entry_size_limit_error(entry, limits.max_entry_bytes));
+        }
+        if entry.method == METHOD_DEFLATED
+            && entry.uncompressed_size > 0
+            && limits.max_compression_ratio > 0
+        {
+            if entry.compressed_size == 0 {
+                return Err(corrupt(format!(
+                    "entry {:?} has a zero compressed size for {} uncompressed bytes",
+                    entry.path, entry.uncompressed_size
+                )));
+            }
+            if entry.uncompressed_size
+                > entry
+                    .compressed_size
+                    .saturating_mul(limits.max_compression_ratio)
+            {
+                return Err(Error::Message(format!(
+                    "archive entry {:?} expands {} compressed bytes to {} bytes, exceeding the compression ratio limit of {}:1",
+                    entry.path,
+                    entry.compressed_size,
+                    entry.uncompressed_size,
+                    limits.max_compression_ratio
+                )));
+            }
+        }
+        total_bytes = total_bytes
+            .checked_add(entry.uncompressed_size)
+            .filter(|total| *total <= limits.max_total_bytes)
+            .ok_or_else(|| {
+                Error::Message(format!(
+                    "archive entries expand beyond the total extraction limit of {} bytes (reached at {:?})",
+                    limits.max_total_bytes, entry.path
+                ))
+            })?;
     }
     if destination.exists() {
         if !destination.is_dir() {
@@ -571,7 +783,8 @@ pub fn extract_archive_all(path: &Path, destination: &Path) -> Result<ArchiveExt
             fs::create_dir_all(&target).with_path(&target)?;
             outcome.directories += 1;
         } else {
-            let written = extract_archive_entry(path, entry, &target)?;
+            let written =
+                extract_archive_entry_with_limit(path, entry, &target, limits.max_entry_bytes)?;
             outcome.files += 1;
             outcome.bytes = outcome.bytes.saturating_add(written as u64);
         }
@@ -580,7 +793,25 @@ pub fn extract_archive_all(path: &Path, destination: &Path) -> Result<ArchiveExt
 }
 
 /// Read and verify one entry from archive bytes already in memory.
+///
+/// The decompressed output is bounded to
+/// [`ARCHIVE_DEFAULT_MAX_ENTRY_BYTES`]. Use
+/// [`read_archive_entry_bytes_with_limit`] to choose a different ceiling.
 pub fn read_archive_entry_bytes(data: &[u8], entry: &ArchiveEntry) -> Result<Vec<u8>> {
+    read_archive_entry_bytes_with_limit(data, entry, ARCHIVE_DEFAULT_MAX_ENTRY_BYTES)
+}
+
+/// Read and verify one entry from archive bytes with an explicit uncompressed
+/// byte ceiling.
+///
+/// The declared size is rejected before inflation when it exceeds `max_bytes`,
+/// and the deflate stream is read through a bounded reader so a lying small
+/// declaration cannot inflate an unbounded amount of data into memory.
+pub fn read_archive_entry_bytes_with_limit(
+    data: &[u8],
+    entry: &ArchiveEntry,
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
     if entry.is_dir {
         return Ok(Vec::new());
     }
@@ -590,6 +821,9 @@ pub fn read_archive_entry_bytes(data: &[u8], entry: &ArchiveEntry) -> Result<Vec
             entry.path
         )));
     }
+    if entry.uncompressed_size > max_bytes {
+        return Err(entry_size_limit_error(entry, max_bytes));
+    }
     let local = usize::try_from(entry.local_header_offset)
         .map_err(|_| corrupt(format!("entry {:?} has an invalid offset", entry.path)))?;
     if u32_at(data, local)? != LOCAL_SIGNATURE {
@@ -598,8 +832,14 @@ pub fn read_archive_entry_bytes(data: &[u8], entry: &ArchiveEntry) -> Result<Vec
             entry.path
         )));
     }
-    let name_len = u16_at(data, local + 26)? as usize;
-    let extra_len = u16_at(data, local + 28)? as usize;
+    let name_len_at = local
+        .checked_add(26)
+        .ok_or_else(|| corrupt("local header offset is too large"))?;
+    let extra_len_at = local
+        .checked_add(28)
+        .ok_or_else(|| corrupt("local header offset is too large"))?;
+    let name_len = u16_at(data, name_len_at)? as usize;
+    let extra_len = u16_at(data, extra_len_at)? as usize;
     let start = local
         .checked_add(30)
         .and_then(|at| at.checked_add(name_len))
@@ -613,10 +853,22 @@ pub fn read_archive_entry_bytes(data: &[u8], entry: &ArchiveEntry) -> Result<Vec
         .ok_or_else(|| corrupt(format!("entry {:?} data is outside the file", entry.path)))?;
     let compressed = &data[start..end];
     let output = match entry.method {
-        METHOD_STORED => compressed.to_vec(),
+        METHOD_STORED => {
+            if compressed.len() as u64 > max_bytes {
+                return Err(Error::Message(format!(
+                    "archive entry {:?} has a {} byte stored payload, exceeding the {} byte limit",
+                    entry.path,
+                    compressed.len(),
+                    max_bytes
+                )));
+            }
+            compressed.to_vec()
+        }
         METHOD_DEFLATED => {
             let mut output = Vec::new();
+            let read_limit = entry.uncompressed_size.saturating_add(1);
             DeflateDecoder::new(compressed)
+                .take(read_limit)
                 .read_to_end(&mut output)
                 .map_err(|error| corrupt(format!("cannot inflate {:?}: {error}", entry.path)))?;
             output
@@ -831,6 +1083,24 @@ pub(crate) mod tests {
         archive.extend_from_slice(&central_offset.to_le_bytes());
         archive.extend_from_slice(&0u16.to_le_bytes());
         archive
+    }
+
+    fn temporary_directory(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "fcompare-archive-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn first_central_entry_offset(archive: &[u8]) -> usize {
+        let eocd = find_eocd(archive).unwrap();
+        u32_at(archive, eocd + 16).unwrap() as usize
     }
 
     #[test]
@@ -1123,6 +1393,9 @@ pub(crate) mod tests {
             "safe/../../escape.txt",
             "..\\escape.txt",
             "C:/escape.txt",
+            "/absolute.txt",
+            "\\absolute.txt",
+            "//server/share.txt",
             "trailing./escape.txt",
         ] {
             fs::write(&archive_path, make_zip(&[(name, b"blocked", false)])).unwrap();
@@ -1134,5 +1407,241 @@ pub(crate) mod tests {
             );
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn extract_limits_reject_count_size_total_and_ratio_before_creating_destination() {
+        let dir = temporary_directory("limits");
+        let count_archive = dir.join("count.zip");
+        fs::write(
+            &count_archive,
+            make_zip(&[
+                ("a.txt", b"a", false),
+                ("b.txt", b"b", false),
+                ("c.txt", b"c", false),
+            ]),
+        )
+        .unwrap();
+        let too_many = dir.join("too-many");
+        let error = extract_archive_all_with_limits(
+            &count_archive,
+            &too_many,
+            ArchiveExtractLimits {
+                max_entries: 2,
+                ..ArchiveExtractLimits::default()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("extraction limit of 2 entries"), "{error}");
+        assert!(!too_many.exists());
+
+        let entry_archive = dir.join("entry.zip");
+        fs::write(
+            &entry_archive,
+            make_zip(&[("big.bin", b"12345678", false), ("small.txt", b"hi", false)]),
+        )
+        .unwrap();
+        let too_large = dir.join("too-large");
+        let error = extract_archive_all_with_limits(
+            &entry_archive,
+            &too_large,
+            ArchiveExtractLimits {
+                max_entry_bytes: 4,
+                max_total_bytes: 100,
+                max_compression_ratio: 0,
+                ..ArchiveExtractLimits::default()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("per-entry limit of 4 bytes"), "{error}");
+        assert!(!too_large.exists());
+
+        let total_archive = dir.join("total.zip");
+        fs::write(
+            &total_archive,
+            make_zip(&[("a.bin", b"1234", false), ("b.bin", b"12345", false)]),
+        )
+        .unwrap();
+        let too_big = dir.join("too-big");
+        let error = extract_archive_all_with_limits(
+            &total_archive,
+            &too_big,
+            ArchiveExtractLimits {
+                max_entry_bytes: 10,
+                max_total_bytes: 8,
+                max_compression_ratio: 0,
+                ..ArchiveExtractLimits::default()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("total extraction limit of 8 bytes"),
+            "{error}"
+        );
+        assert!(!too_big.exists());
+
+        let compressible = vec![b'A'; 20_000];
+        let ratio_archive = dir.join("ratio.zip");
+        fs::write(
+            &ratio_archive,
+            make_zip(&[("bomb.txt", compressible.as_slice(), true)]),
+        )
+        .unwrap();
+        let too_dense = dir.join("too-dense");
+        let error = extract_archive_all_with_limits(
+            &ratio_archive,
+            &too_dense,
+            ArchiveExtractLimits {
+                max_entry_bytes: 100_000,
+                max_total_bytes: 100_000,
+                max_compression_ratio: 5,
+                ..ArchiveExtractLimits::default()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("compression ratio limit of 5:1"), "{error}");
+        assert!(!too_dense.exists());
+
+        // Explicit custom limits can still admit a small archive and override defaults.
+        let accepted = dir.join("accepted");
+        let outcome = extract_archive_all_with_limits(
+            &entry_archive,
+            &accepted,
+            ArchiveExtractLimits {
+                max_entry_bytes: 8,
+                max_total_bytes: 10,
+                max_compression_ratio: 0,
+                ..ArchiveExtractLimits::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome.files, 2);
+        assert_eq!(outcome.bytes, 10);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn bounded_reads_stop_at_declared_size_and_reject_unsafe_declarations() {
+        let payload = vec![b'A'; 100_000];
+        let mut archive = make_zip(&[("bomb.txt", payload.as_slice(), true)]);
+        let central = first_central_entry_offset(&archive);
+        // Lie about the uncompressed size: the deflate stream still expands to 100000 bytes.
+        archive[central + 24..central + 28].copy_from_slice(&16u32.to_le_bytes());
+        let entries = parse_zip(&archive).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].uncompressed_size, 16);
+        let error = read_archive_entry_bytes(&archive, &entries[0])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("inflated to 17 bytes, expected 16"),
+            "bounded reader must stop after one byte past the declared size: {error}"
+        );
+
+        let mut oversized = make_zip(&[("huge.txt", b"small", false)]);
+        let central = first_central_entry_offset(&oversized);
+        let declared = ARCHIVE_DEFAULT_MAX_ENTRY_BYTES + 1;
+        assert!(u64::from(u32::MAX) >= declared);
+        oversized[central + 24..central + 28].copy_from_slice(&(declared as u32).to_le_bytes());
+        let entries = parse_zip(&oversized).unwrap();
+        let error = read_archive_entry_bytes(&oversized, &entries[0])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("per-entry limit"), "{error}");
+
+        let valid = make_zip(&[("a.txt", b"a", false)]);
+        let mut entry = parse_zip(&valid).unwrap().remove(0);
+        entry.local_header_offset = u64::MAX;
+        let error = read_archive_entry_bytes(&valid, &entry)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("offset"), "{error}");
+    }
+
+    #[test]
+    fn extract_rejects_case_collisions_and_file_directory_conflicts_before_writing() {
+        let dir = temporary_directory("collisions");
+        for (name, archive) in [
+            (
+                "ascii-case.zip",
+                make_zip(&[("Readme.txt", b"one", false), ("README.TXT", b"two", false)]),
+            ),
+            (
+                "unicode-case.zip",
+                make_zip(&[("É.txt", b"one", false), ("é.txt", b"two", false)]),
+            ),
+            (
+                "file-folder.zip",
+                make_zip(&[
+                    ("folder", b"file", false),
+                    ("folder/inside.txt", b"child", false),
+                ]),
+            ),
+        ] {
+            let archive_path = dir.join(name);
+            fs::write(&archive_path, archive).unwrap();
+            let destination = dir.join(format!("{name}-out"));
+            let error = extract_archive_all(&archive_path, &destination)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("collide") || error.contains("below"),
+                "{name}: {error}"
+            );
+            assert!(
+                !destination.exists(),
+                "{name} created a destination before conflict validation"
+            );
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn extract_rejects_windows_reserved_names_but_allows_unicode_paths() {
+        let dir = temporary_directory("names");
+        for name in ["CON", "nul.txt", "sub/COM1.log", "aux"] {
+            let archive_path = dir.join("reserved.zip");
+            fs::write(&archive_path, make_zip(&[(name, b"blocked", false)])).unwrap();
+            let destination = dir.join("blocked");
+            let error = extract_archive_all(&archive_path, &destination)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("unsafe path"), "{name}: {error}");
+            assert!(!destination.exists(), "{name} created a destination");
+        }
+
+        let unicode_archive = dir.join("unicode.zip");
+        fs::write(
+            &unicode_archive,
+            make_zip(&[
+                ("资料/报告.txt", "中文".as_bytes(), true),
+                ("é.txt", b"accent", false),
+            ]),
+        )
+        .unwrap();
+        let destination = dir.join("unicode-out");
+        let outcome = extract_archive_all(&unicode_archive, &destination).unwrap();
+        assert_eq!(outcome.files, 2);
+        assert_eq!(outcome.directories, 1);
+        assert_eq!(
+            fs::read(destination.join("资料").join("报告.txt")).unwrap(),
+            "中文".as_bytes()
+        );
+        assert_eq!(fs::read(destination.join("é.txt")).unwrap(), b"accent");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn parse_zip_rejects_duplicate_names_after_path_normalization() {
+        let archive = make_zip(&[
+            ("docs/note.txt", b"one", false),
+            (".\\docs\\note.txt", b"two", false),
+        ]);
+        let error = parse_zip(&archive).unwrap_err().to_string();
+        assert!(error.contains("duplicate entry name"), "{error}");
     }
 }
