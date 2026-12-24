@@ -9,6 +9,7 @@ mod app;
 mod config;
 mod detail_views;
 mod explorer;
+mod image_state;
 mod tabs;
 mod theme;
 mod views;
