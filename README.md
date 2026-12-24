@@ -129,7 +129,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --quiet
 ```
 
-当前共 **282 个测试**：核心 222、CLI 40、桌面 20。`push` 到 `main` 或 PR 时，[ci.yml](.github/workflows/ci.yml) 在 `windows-latest` 上执行以上检查并分别构建桌面端与 CLI；推送 `v*` 标签时，[release.yml](.github/workflows/release.yml) 校验版本、测试、构建并发布桌面端/CLI exe、ZIP 与 `SHA256SUMS`。示例：
+当前共 **289 个测试**：核心 229、CLI 40、桌面 20。`push` 到 `main` 或 PR 时，[ci.yml](.github/workflows/ci.yml) 在 `windows-latest` 上执行以上检查并分别构建桌面端与 CLI；推送 `v*` 标签时，[release.yml](.github/workflows/release.yml) 校验版本、测试、构建并发布桌面端/CLI exe、ZIP 与 `SHA256SUMS`。示例：
 
 ```bash
 git tag v0.1.0

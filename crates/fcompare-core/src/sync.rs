@@ -19,11 +19,12 @@
 
 use std::cmp::Reverse;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::folder::{EntryKind, FileInfo, FolderComparison, FolderEntry};
 
@@ -481,6 +482,22 @@ pub struct SyncBackupRecord {
     pub group: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct SyncBackupFile {
+    path: PathBuf,
+    bytes: u64,
+    sha256: String,
+}
+
+/// Content digest recorded when a snapshot is created. Restoring re-hashes the
+/// snapshot and rejects any added, removed or modified entry before the live
+/// target is touched.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct SyncBackupIntegrity {
+    directories: Vec<PathBuf>,
+    files: Vec<SyncBackupFile>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct SyncBackupManifest {
     version: u32,
@@ -488,6 +505,9 @@ struct SyncBackupManifest {
     group: String,
     target_root: PathBuf,
     entry_count: usize,
+    /// Absent in manifests written before integrity verification existed.
+    #[serde(default)]
+    integrity: Option<SyncBackupIntegrity>,
 }
 
 /// Summary of a completed restore from a [`SyncBackup`].
@@ -688,17 +708,158 @@ fn backup_metadata_path(snapshot_dir: &Path) -> PathBuf {
     snapshot_dir.with_file_name(format!("{name}{SYNC_BACKUP_METADATA_SUFFIX}"))
 }
 
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file = fs::File::open(path)
+        .map_err(|error| format!("open {} for hashing: {error}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("read {} for hashing: {error}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Walk a snapshot without following links and record every folder and file,
+/// including a SHA-256 digest per file. Entries are visited in file-name order
+/// so the result is deterministic and directly comparable with a later re-scan.
+fn collect_snapshot_integrity(root: &Path) -> Result<SyncBackupIntegrity, String> {
+    fn walk(
+        root: &Path,
+        folder: &Path,
+        directories: &mut Vec<PathBuf>,
+        files: &mut Vec<SyncBackupFile>,
+    ) -> Result<(), String> {
+        let entries = fs::read_dir(folder)
+            .map_err(|error| format!("read snapshot folder {}: {error}", folder.display()))?;
+        let mut entries = entries
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("read snapshot folder {}: {error}", folder.display()))?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let file_type = entry
+                .file_type()
+                .map_err(|error| format!("inspect snapshot entry {}: {error}", path.display()))?;
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|error| format!("snapshot path {}: {error}", path.display()))?
+                .to_path_buf();
+            if file_type.is_dir() {
+                directories.push(relative);
+                walk(root, &path, directories, files)?;
+            } else if file_type.is_file() {
+                let bytes = entry
+                    .metadata()
+                    .map_err(|error| format!("stat snapshot file {}: {error}", path.display()))?
+                    .len();
+                let sha256 = sha256_file(&path)?;
+                files.push(SyncBackupFile {
+                    path: relative,
+                    bytes,
+                    sha256,
+                });
+            } else {
+                return Err(format!(
+                    "safety snapshot contains an unsupported entry (not a regular file or folder): {}",
+                    path.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    let mut directories = Vec::new();
+    let mut files = Vec::new();
+    walk(root, root, &mut directories, &mut files)?;
+    Ok(SyncBackupIntegrity { directories, files })
+}
+
+/// Verify that a snapshot still matches its manifest before it may be listed as
+/// a usable restore point or restored over a live folder.
+fn verify_sync_backup_snapshot(backup: &SyncBackup) -> Result<(), String> {
+    let snapshot = fs::canonicalize(&backup.snapshot_dir).map_err(|error| {
+        format!(
+            "locate safety snapshot {}: {error}",
+            backup.snapshot_dir.display()
+        )
+    })?;
+    if !snapshot.is_dir() {
+        return Err(format!(
+            "safety snapshot is not a folder: {}",
+            backup.snapshot_dir.display()
+        ));
+    }
+    let metadata_path = backup_metadata_path(&backup.snapshot_dir);
+    let raw = fs::read(&metadata_path).map_err(|error| {
+        format!(
+            "safety snapshot metadata is missing or unreadable at {}: {error}",
+            metadata_path.display()
+        )
+    })?;
+    let manifest: SyncBackupManifest = serde_json::from_slice(&raw).map_err(|error| {
+        format!(
+            "safety snapshot metadata is invalid at {}: {error}",
+            metadata_path.display()
+        )
+    })?;
+    if manifest.version != 1 || manifest.group.is_empty() || manifest.created_at_ms == 0 {
+        return Err(format!(
+            "safety snapshot metadata is invalid or unsupported at {}",
+            metadata_path.display()
+        ));
+    }
+    if readable_path(&manifest.target_root) != readable_path(&backup.target_root) {
+        return Err(format!(
+            "safety snapshot {} does not belong to target folder {}",
+            backup.snapshot_dir.display(),
+            backup.target_root.display()
+        ));
+    }
+    let actual = collect_snapshot_integrity(&snapshot)?;
+    let actual_count = actual.directories.len() + actual.files.len();
+    if actual_count != manifest.entry_count || backup.entry_count != manifest.entry_count {
+        return Err(format!(
+            "safety snapshot is incomplete: metadata records {} entries, current snapshot has {}; refusing to restore",
+            manifest.entry_count, actual_count
+        ));
+    }
+    if let Some(expected) = manifest.integrity.as_ref()
+        && expected != &actual
+    {
+        return Err(
+            "safety snapshot integrity check failed: backup content changed after it was created; refusing to restore"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
 fn write_backup_manifest(
     backup: &SyncBackup,
     created_at_ms: u64,
     group: &str,
 ) -> Result<(), String> {
+    let integrity = collect_snapshot_integrity(&backup.snapshot_dir)?;
+    let actual_count = integrity.directories.len() + integrity.files.len();
+    if actual_count != backup.entry_count {
+        return Err(format!(
+            "safety snapshot is incomplete: recorded {} entries while copying, found {actual_count}",
+            backup.entry_count
+        ));
+    }
     let manifest = SyncBackupManifest {
         version: 1,
         created_at_ms,
         group: group.to_owned(),
         target_root: backup.target_root.clone(),
         entry_count: backup.entry_count,
+        integrity: Some(integrity),
     };
     let bytes = serde_json::to_vec_pretty(&manifest)
         .map_err(|error| format!("encode sync backup metadata: {error}"))?;
@@ -751,12 +912,16 @@ pub fn list_sync_backup_records(snapshot_parent: &Path) -> Vec<SyncBackupRecord>
         if !snapshot_dir.is_dir() {
             continue;
         }
+        let backup = SyncBackup {
+            target_root: readable_path(&manifest.target_root),
+            snapshot_dir: readable_path(&snapshot_dir),
+            entry_count: manifest.entry_count,
+        };
+        if verify_sync_backup_snapshot(&backup).is_err() {
+            continue;
+        }
         records.push(SyncBackupRecord {
-            backup: SyncBackup {
-                target_root: readable_path(&manifest.target_root),
-                snapshot_dir: readable_path(&snapshot_dir),
-                entry_count: manifest.entry_count,
-            },
+            backup,
             created_at_ms: manifest.created_at_ms,
             group: manifest.group,
         });
@@ -1249,15 +1414,7 @@ pub fn apply_sync_with_backups(
     Ok((outcome, backups))
 }
 
-/// Restore the destination folder from a backup made by
-/// [`apply_sync_with_backup`].
-///
-/// The snapshot is first copied into a sibling staging directory, then swapped
-/// with the live target by renames, so the destination is never edited in
-/// place. On success the previous target contents are removed. On failure the
-/// snapshot and as much of the original target as possible are preserved, and
-/// the error explains where any recovery copies remain.
-pub fn restore_sync_backup(backup: &SyncBackup) -> Result<SyncUndoOutcome, String> {
+fn validate_restore_backup(backup: &SyncBackup) -> Result<(PathBuf, PathBuf), String> {
     let snapshot = fs::canonicalize(&backup.snapshot_dir).map_err(|error| {
         format!(
             "locate safety snapshot {}: {error}",
@@ -1285,6 +1442,25 @@ pub fn restore_sync_backup(backup: &SyncBackup) -> Result<SyncUndoOutcome, Strin
     if snapshot.starts_with(&target) {
         return Err("the safety snapshot must be outside the target folder".to_owned());
     }
+    if target.starts_with(&snapshot) {
+        return Err("the sync target must not be inside the safety snapshot".to_owned());
+    }
+    verify_sync_backup_snapshot(backup)?;
+    Ok((snapshot, target))
+}
+
+/// Restore the destination folder from a backup made by
+/// [`apply_sync_with_backup`].
+///
+/// The snapshot and its manifest are re-verified first; a modified, missing or
+/// incomplete backup is rejected before the live target is touched. The
+/// snapshot is then copied into a sibling staging directory and swapped with
+/// the live target by renames, so the destination is never edited in place. On
+/// success the previous target contents are removed. On failure the snapshot
+/// and as much of the original target as possible are preserved, and the error
+/// explains where any recovery copies remain.
+pub fn restore_sync_backup(backup: &SyncBackup) -> Result<SyncUndoOutcome, String> {
+    let (snapshot, target) = validate_restore_backup(backup)?;
     let parent = target
         .parent()
         .ok_or_else(|| format!("{} has no parent folder", target.display()))?;
@@ -1325,12 +1501,23 @@ pub fn restore_sync_backup(backup: &SyncBackup) -> Result<SyncUndoOutcome, Strin
 
 /// Restore every target snapshot created by [`apply_sync_with_backups`].
 ///
-/// Snapshots are restored in order. If a later restore fails, the error says
-/// how many were already restored; the snapshot handles remain valid, so the
-/// caller can offer a retry.
+/// Every snapshot is verified before any target is changed. Snapshots are then
+/// restored in order; if a later restore fails, the error says how many were
+/// already restored and the snapshot handles remain valid for a retry.
 pub fn restore_sync_backups(backups: &[SyncBackup]) -> Result<SyncUndoOutcome, String> {
     if backups.is_empty() {
         return Err("no safety snapshots were supplied".to_owned());
+    }
+    // Pre-flight every snapshot before restoring any of them. In a two-way
+    // undo this prevents a corrupted second snapshot from leaving just the
+    // first folder rolled back.
+    for backup in backups {
+        if let Err(error) = validate_restore_backup(backup) {
+            return Err(format!(
+                "restored 0 of {} safety snapshots before failure: {error}",
+                backups.len()
+            ));
+        }
     }
     let mut restored_entries = 0usize;
     for (index, backup) in backups.iter().enumerate() {
@@ -2322,5 +2509,227 @@ mod tests {
         assert_eq!(sandbox.read_right("old-name.txt"), "existing target");
         assert_eq!(sandbox.read_right("new-name.txt"), "same content");
         assert_eq!(sandbox.read_right("right-only-extra.txt"), "keep this file");
+    }
+
+    #[test]
+    fn restore_rejects_tampered_snapshot_payload_before_touching_target() {
+        let sandbox = Sandbox::new("backup-tampered");
+        sandbox.put_left("change.txt", "new content");
+        sandbox.put_right("change.txt", "old content");
+        let comparison = sandbox.compare();
+        let plan = SyncPlan::from_comparison(&comparison, SyncDirection::LeftToRight);
+        let backup_parent = sandbox.root.join("backups");
+        fs::create_dir_all(&backup_parent).unwrap();
+
+        let (outcome, backup) =
+            apply_sync_with_backup(&plan, &sandbox.right, &backup_parent).unwrap();
+        assert!(outcome.is_ok(), "{:?}", outcome.errors);
+        let target_after_sync = tree_fingerprint(&sandbox.right);
+        assert_eq!(sandbox.read_right("change.txt"), "new content");
+
+        fs::write(backup.snapshot_dir.join("change.txt"), b"tampered backup").unwrap();
+        let error = restore_sync_backup(&backup).unwrap_err();
+        assert!(error.contains("integrity check failed"), "{error}");
+        assert_eq!(tree_fingerprint(&sandbox.right), target_after_sync);
+        assert_eq!(sandbox.read_right("change.txt"), "new content");
+        assert!(
+            list_sync_backup_records(&backup_parent).is_empty(),
+            "a tampered snapshot must not be offered as a restore point"
+        );
+    }
+
+    #[test]
+    fn restore_rejects_incomplete_snapshot_and_missing_metadata() {
+        let sandbox = Sandbox::new("backup-missing-entry");
+        sandbox.put_left("change.txt", "new content");
+        sandbox.put_right("change.txt", "old content");
+        let comparison = sandbox.compare();
+        let plan = SyncPlan::from_comparison(&comparison, SyncDirection::LeftToRight);
+        let backup_parent = sandbox.root.join("backups");
+        fs::create_dir_all(&backup_parent).unwrap();
+
+        let (outcome, backup) =
+            apply_sync_with_backup(&plan, &sandbox.right, &backup_parent).unwrap();
+        assert!(outcome.is_ok(), "{:?}", outcome.errors);
+        let target_after_sync = tree_fingerprint(&sandbox.right);
+
+        fs::remove_file(backup.snapshot_dir.join("change.txt")).unwrap();
+        let error = restore_sync_backup(&backup).unwrap_err();
+        assert!(error.contains("incomplete"), "{error}");
+        assert_eq!(tree_fingerprint(&sandbox.right), target_after_sync);
+        assert!(list_sync_backup_records(&backup_parent).is_empty());
+
+        let second = Sandbox::new("backup-missing-manifest");
+        second.put_left("change.txt", "new content");
+        second.put_right("change.txt", "old content");
+        let comparison = second.compare();
+        let plan = SyncPlan::from_comparison(&comparison, SyncDirection::LeftToRight);
+        let backup_parent = second.root.join("backups");
+        fs::create_dir_all(&backup_parent).unwrap();
+        let (outcome, backup) =
+            apply_sync_with_backup(&plan, &second.right, &backup_parent).unwrap();
+        assert!(outcome.is_ok(), "{:?}", outcome.errors);
+        let target_after_sync = tree_fingerprint(&second.right);
+
+        let manifest = backup_metadata_path(&backup.snapshot_dir);
+        assert!(manifest.is_file());
+        fs::remove_file(&manifest).unwrap();
+        let error = restore_sync_backup(&backup).unwrap_err();
+        assert!(error.contains("metadata"), "{error}");
+        assert_eq!(tree_fingerprint(&second.right), target_after_sync);
+        assert!(list_sync_backup_records(&backup_parent).is_empty());
+    }
+
+    #[test]
+    fn two_way_restore_preflights_every_snapshot_before_changing_either_target() {
+        let sandbox = Sandbox::new("two-way-preflight");
+        sandbox.put_left("left-only.txt", "from left");
+        sandbox.put_right("right-only.txt", "from right");
+        let backup_parent = sandbox.root.join("backups");
+        fs::create_dir_all(&backup_parent).unwrap();
+        let left_before = tree_fingerprint(&sandbox.left);
+        let right_before = tree_fingerprint(&sandbox.right);
+
+        let comparison = sandbox.compare();
+        let plan = SyncPlan::from_comparison(&comparison, SyncDirection::BothWays);
+        let targets: [&Path; 2] = [&sandbox.left, &sandbox.right];
+        let (outcome, backups) = apply_sync_with_backups(&plan, &targets, &backup_parent).unwrap();
+        assert!(outcome.is_ok(), "{:?}", outcome.errors);
+        assert_eq!(backups.len(), 2);
+        let left_after_sync = tree_fingerprint(&sandbox.left);
+        let right_after_sync = tree_fingerprint(&sandbox.right);
+        assert_ne!(left_after_sync, left_before);
+        assert_ne!(right_after_sync, right_before);
+
+        // The second snapshot belongs to the right target. Corrupt only that
+        // copy; a safe undo must notice before rolling back the first target.
+        assert_eq!(sandbox.read_right("right-only.txt"), "from right");
+        fs::write(backups[1].snapshot_dir.join("right-only.txt"), b"bad copy").unwrap();
+        let error = restore_sync_backups(&backups).unwrap_err();
+        assert!(error.contains("restored 0 of 2"), "{error}");
+        assert!(error.contains("integrity check failed"), "{error}");
+        assert_eq!(tree_fingerprint(&sandbox.left), left_after_sync);
+        assert_eq!(tree_fingerprint(&sandbox.right), right_after_sync);
+    }
+
+    #[test]
+    fn restore_rejects_a_target_folder_nested_inside_the_snapshot() {
+        let sandbox = Sandbox::new("restore-nested-target");
+        sandbox.put_left("change.txt", "new content");
+        sandbox.put_right("change.txt", "old content");
+        let comparison = sandbox.compare();
+        let plan = SyncPlan::from_comparison(&comparison, SyncDirection::LeftToRight);
+        let backup_parent = sandbox.root.join("backups");
+        fs::create_dir_all(&backup_parent).unwrap();
+        let (outcome, backup) =
+            apply_sync_with_backup(&plan, &sandbox.right, &backup_parent).unwrap();
+        assert!(outcome.is_ok(), "{:?}", outcome.errors);
+        let target_after_sync = tree_fingerprint(&sandbox.right);
+
+        let nested = backup.snapshot_dir.join("nested-target");
+        fs::create_dir_all(&nested).unwrap();
+        let crafted = SyncBackup {
+            target_root: nested,
+            snapshot_dir: backup.snapshot_dir.clone(),
+            entry_count: backup.entry_count,
+        };
+        let error = restore_sync_backup(&crafted).unwrap_err();
+        assert!(
+            error.contains("must not be inside the safety snapshot"),
+            "{error}"
+        );
+        assert_eq!(tree_fingerprint(&sandbox.right), target_after_sync);
+    }
+
+    #[test]
+    fn destination_replaced_by_folder_after_preview_fails_overwrite_and_keeps_deletions_skipped() {
+        let sandbox = Sandbox::new("destination-type-swap");
+        sandbox.put_left("replace.txt", "new content");
+        sandbox.put_right("replace.txt", "old content");
+        sandbox.put_right("obsolete.txt", "keep until write succeeds");
+        let comparison = sandbox.compare();
+        let plan = SyncPlan::from_comparison(&comparison, SyncDirection::LeftToRight);
+        assert_eq!(plan.count(SyncActionKind::Overwrite), 1);
+        assert_eq!(plan.count(SyncActionKind::Delete), 1);
+
+        // After preview, the destination file is swapped for a folder holding
+        // unrelated data. The planned overwrite must fail without destroying it,
+        // and the delete phase must not run after the failed write.
+        fs::remove_file(sandbox.right.join("replace.txt")).unwrap();
+        fs::create_dir_all(sandbox.right.join("replace.txt")).unwrap();
+        sandbox.put_right("replace.txt/intruder.txt", "keep this folder");
+
+        let outcome = apply_sync(&plan);
+        assert!(!outcome.is_ok());
+        assert_eq!(outcome.overwritten_files, 0);
+        assert_eq!(outcome.deleted_files, 0);
+        assert!(outcome.deletions_skipped);
+        assert_eq!(
+            sandbox.read_right("obsolete.txt"),
+            "keep until write succeeds"
+        );
+        assert_eq!(
+            sandbox.read_right("replace.txt/intruder.txt"),
+            "keep this folder"
+        );
+    }
+
+    #[test]
+    fn empty_and_duplicate_sync_roots_are_rejected_before_snapshot_or_write() {
+        let sandbox = Sandbox::new("empty-duplicate-roots");
+        sandbox.put_left("new.txt", "new");
+        sandbox.put_right("old.txt", "old");
+        let comparison = sandbox.compare();
+        let plan = SyncPlan::from_comparison(&comparison, SyncDirection::LeftToRight);
+        let backup_parent = sandbox.root.join("backups");
+        fs::create_dir_all(&backup_parent).unwrap();
+
+        let error = validate_sync_plan_targets(&plan, &[]).unwrap_err();
+        assert!(error.contains("no sync target folders"), "{error}");
+        let error = apply_sync_with_backups(&plan, &[], &backup_parent).unwrap_err();
+        assert!(error.contains("no sync target folders"), "{error}");
+        assert_eq!(fs::read_dir(&backup_parent).unwrap().count(), 0);
+        assert_eq!(sandbox.read_right("old.txt"), "old");
+
+        // A second spelling which canonicalises to the same folder must not
+        // let a two-way plan create two snapshots of one target.
+        fs::create_dir_all(sandbox.right.join("placeholder")).unwrap();
+        let alias = sandbox.right.join("placeholder").join("..");
+        let right_before = tree_fingerprint(&sandbox.right);
+        let error =
+            apply_sync_with_backups(&plan, &[&sandbox.right, &alias], &backup_parent).unwrap_err();
+        assert!(error.contains("listed more than once"), "{error}");
+        assert_eq!(tree_fingerprint(&sandbox.right), right_before);
+        assert!(!sandbox.right.join("new.txt").exists());
+        assert_eq!(fs::read_dir(&backup_parent).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn unicode_tree_sync_is_idempotent_and_matches_source_sha256_digests() {
+        let sandbox = Sandbox::new("unicode-idempotent");
+        sandbox.put_left("资料/报告 2026.txt", "版本一\n第二行\n");
+        sandbox.put_left("子目录/emoji-✅.md", "# 标题\n内容\n");
+        sandbox.put_right("资料/报告 2026.txt", "旧内容\n");
+        let comparison = sandbox.compare();
+        let plan = SyncPlan::from_comparison(&comparison, SyncDirection::LeftToRight);
+        let first = apply_sync(&plan);
+        assert!(first.is_ok(), "{:?}", first.errors);
+        assert_eq!(first.copied_files, 1);
+        assert_eq!(first.overwritten_files, 1);
+
+        for relative in ["资料/报告 2026.txt", "子目录/emoji-✅.md"] {
+            let left = sandbox.left.join(relative);
+            let right = sandbox.right.join(relative);
+            assert_eq!(fs::read(&left).unwrap(), fs::read(&right).unwrap());
+            assert_eq!(sha256_file(&left).unwrap(), sha256_file(&right).unwrap());
+        }
+        let after_first = tree_fingerprint(&sandbox.right);
+        assert!(sandbox.compare().is_identical());
+        let next = SyncPlan::from_comparison(&sandbox.compare(), SyncDirection::LeftToRight);
+        assert!(next.is_empty());
+        let second = apply_sync(&next);
+        assert!(second.is_ok());
+        assert_eq!(second.changed_entries(), 0);
+        assert_eq!(tree_fingerprint(&sandbox.right), after_first);
     }
 }
