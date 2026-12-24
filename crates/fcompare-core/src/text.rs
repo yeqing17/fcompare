@@ -676,18 +676,20 @@ fn is_ignored_by_pattern(
             .any(|regex| regex.is_match(normalized_text.as_ref()))
 }
 
-fn line_key(line: &SourceLine, options: &TextCompareOptions) -> String {
-    let mut key = normalize_line(&line.text, options).into_owned();
-    if !options.ignore_line_endings {
-        key.push('\u{1f}');
-        key.push_str(match line.eol {
-            Eol::None => "none",
-            Eol::Lf => "lf",
-            Eol::CrLf => "crlf",
-            Eol::Cr => "cr",
-        });
+fn line_key<'a>(line: &'a SourceLine, options: &TextCompareOptions) -> Cow<'a, str> {
+    let key = normalize_line(&line.text, options);
+    if options.ignore_line_endings {
+        return key;
     }
-    key
+    let mut key = key.into_owned();
+    key.push('\u{1f}');
+    key.push_str(match line.eol {
+        Eol::None => "none",
+        Eol::Lf => "lf",
+        Eol::CrLf => "crlf",
+        Eol::Cr => "cr",
+    });
+    Cow::Owned(key)
 }
 
 fn token_class(c: char) -> u8 {
@@ -825,13 +827,6 @@ pub fn inline_segments(
     (left_out, right_out)
 }
 
-fn full_segments(text: &str, changed: bool) -> Vec<Segment> {
-    vec![Segment {
-        text: text.to_string(),
-        changed,
-    }]
-}
-
 fn equal_row(left: &SourceLine, right: &SourceLine) -> TextRow {
     TextRow {
         left_no: Some(left.number),
@@ -841,8 +836,8 @@ fn equal_row(left: &SourceLine, right: &SourceLine) -> TextRow {
         left_eol: left.eol,
         right_eol: right.eol,
         kind: RowKind::Equal,
-        left_segments: full_segments(&left.text, false),
-        right_segments: full_segments(&right.text, false),
+        left_segments: Vec::new(),
+        right_segments: Vec::new(),
     }
 }
 
@@ -855,7 +850,7 @@ fn left_only_row(left: &SourceLine) -> TextRow {
         left_eol: left.eol,
         right_eol: Eol::None,
         kind: RowKind::LeftOnly,
-        left_segments: full_segments(&left.text, true),
+        left_segments: Vec::new(),
         right_segments: Vec::new(),
     }
 }
@@ -870,7 +865,7 @@ fn right_only_row(right: &SourceLine) -> TextRow {
         right_eol: right.eol,
         kind: RowKind::RightOnly,
         left_segments: Vec::new(),
-        right_segments: full_segments(&right.text, true),
+        right_segments: Vec::new(),
     }
 }
 
@@ -934,26 +929,28 @@ pub fn compare_text_with(left: &str, right: &str, options: &TextCompareOptions) 
     let left_all = split_text_lines(left);
     let right_all = split_text_lines(right);
     let ignore_line_regexes = compile_ignore_line_regexes(options);
+    let left_line_count = left_all.len();
+    let right_line_count = right_all.len();
     let (left_lines, left_map, ignored_left_blanks, ignored_left_pattern_lines) =
-        filter_source_lines(&left_all, options, &ignore_line_regexes);
+        filter_source_lines(left_all, options, &ignore_line_regexes);
     let (right_lines, right_map, ignored_right_blanks, ignored_right_pattern_lines) =
-        filter_source_lines(&right_all, options, &ignore_line_regexes);
+        filter_source_lines(right_all, options, &ignore_line_regexes);
 
-    let left_keys: Vec<String> = left_lines
+    let left_keys: Vec<Cow<'_, str>> = left_lines
         .iter()
         .map(|line| line_key(line, options))
         .collect();
-    let right_keys: Vec<String> = right_lines
+    let right_keys: Vec<Cow<'_, str>> = right_lines
         .iter()
         .map(|line| line_key(line, options))
         .collect();
-    let left_refs: Vec<&str> = left_keys.iter().map(String::as_str).collect();
-    let right_refs: Vec<&str> = right_keys.iter().map(String::as_str).collect();
+    let left_refs: Vec<&str> = left_keys.iter().map(Cow::as_ref).collect();
+    let right_refs: Vec<&str> = right_keys.iter().map(Cow::as_ref).collect();
 
     let mut rows = Vec::new();
     let mut stats = DiffStats {
-        left_lines: left_all.len(),
-        right_lines: right_all.len(),
+        left_lines: left_line_count,
+        right_lines: right_line_count,
         ignored_left_blanks,
         ignored_right_blanks,
         ignored_left_pattern_lines,
@@ -1030,11 +1027,11 @@ pub fn compare_text_with(left: &str, right: &str, options: &TextCompareOptions) 
 /// map from original 0-based index to filtered index (`None` when omitted), and
 /// the per-reason skip counts.
 fn filter_source_lines(
-    all: &[SourceLine],
+    all: Vec<SourceLine>,
     options: &TextCompareOptions,
     regexes: &[regex::Regex],
 ) -> (Vec<SourceLine>, Vec<Option<usize>>, usize, usize) {
-    let mut kept = Vec::new();
+    let mut kept = Vec::with_capacity(all.len());
     let mut map = Vec::with_capacity(all.len());
     let (mut ignored_blanks, mut ignored_patterns) = (0_usize, 0_usize);
     for line in all {
@@ -1046,7 +1043,7 @@ fn filter_source_lines(
             map.push(None);
         } else {
             map.push(Some(kept.len()));
-            kept.push(line.clone());
+            kept.push(line);
         }
     }
     (kept, map, ignored_blanks, ignored_patterns)
@@ -1065,8 +1062,8 @@ pub fn validate_alignment_anchors(
     let left_all = split_text_lines(left);
     let right_all = split_text_lines(right);
     let regexes = compile_ignore_line_regexes(options);
-    let (_, left_map, _, _) = filter_source_lines(&left_all, options, &regexes);
-    let (_, right_map, _, _) = filter_source_lines(&right_all, options, &regexes);
+    let (_, left_map, _, _) = filter_source_lines(left_all, options, &regexes);
+    let (_, right_map, _, _) = filter_source_lines(right_all, options, &regexes);
 
     let mut previous: Option<(usize, usize)> = None;
     for &(l, r) in &options.alignment_anchors {
@@ -2448,5 +2445,39 @@ mod tests {
         assert_eq!(round_trip.ignore_line_regexes, options.ignore_line_regexes);
         let old: TextCompareOptions = serde_json::from_str("{}").unwrap();
         assert!(old.ignore_line_regexes.is_empty());
+    }
+
+    #[test]
+    fn only_changed_rows_allocate_highlight_segments() {
+        let comp = compare_text(
+            "keep\nold\nleft-only\nanchor\nend\n",
+            "keep\nnew\nanchor\nright-only\nend\n",
+        );
+        assert_eq!(comp.rows[0].kind, RowKind::Equal);
+        assert!(comp.rows[0].left_segments.is_empty());
+        assert!(comp.rows[0].right_segments.is_empty());
+        assert!(comp.rows.iter().any(|row| row.kind == RowKind::LeftOnly));
+        assert!(comp.rows.iter().any(|row| row.kind == RowKind::RightOnly));
+
+        let changed = comp
+            .rows
+            .iter()
+            .find(|row| row.kind == RowKind::Changed)
+            .expect("changed row");
+        assert!(!changed.left_segments.is_empty());
+        assert!(!changed.right_segments.is_empty());
+        assert!(changed.left_segments.iter().any(|segment| segment.changed));
+        assert!(changed.right_segments.iter().any(|segment| segment.changed));
+        let left_text: String = changed
+            .left_segments
+            .iter()
+            .map(|segment| segment.text.as_str())
+            .collect();
+        assert_eq!(left_text, "old");
+
+        for row in comp.rows.iter().filter(|row| row.kind != RowKind::Changed) {
+            assert!(row.left_segments.is_empty());
+            assert!(row.right_segments.is_empty());
+        }
     }
 }
