@@ -1151,16 +1151,11 @@ fn paint_hex_row(painter: &mut Painter<'_>, row: &HexRow, selected: bool, pal: &
     let ascii_offset = 8.0 + offset_w + 10.0;
 
     for (left_lane, bytes, changed, offset) in [
-        (
-            true,
-            row.left.as_slice(),
-            row.left_changed.as_slice(),
-            row.left_offset,
-        ),
+        (true, row.left.as_slice(), row.left_mask(), row.left_offset),
         (
             false,
             row.right.as_slice(),
-            row.right_changed.as_slice(),
+            row.right_mask(),
             row.right_offset,
         ),
     ] {
@@ -1191,7 +1186,7 @@ fn paint_hex_row(painter: &mut Painter<'_>, row: &HexRow, selected: bool, pal: &
             if ascii_x + width_glyph > ascii_limit {
                 break;
             }
-            let changed_byte = changed.get(i).copied().unwrap_or(false);
+            let changed_byte = (changed & (1_u16 << i)) != 0;
             let color = if changed_byte {
                 if selected {
                     pal.changed_segment_text
@@ -1213,7 +1208,7 @@ fn paint_hex_row(painter: &mut Painter<'_>, row: &HexRow, selected: bool, pal: &
             if cell_x + cell_w > hex_limit {
                 break;
             }
-            let changed_byte = changed.get(i).copied().unwrap_or(false);
+            let changed_byte = (changed & (1_u16 << i)) != 0;
             if changed_byte {
                 let band = pal.changed_segment;
                 painter.rounded(

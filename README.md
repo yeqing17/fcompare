@@ -129,9 +129,9 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --quiet
 ```
 
-当前共 **295 个测试**：核心 234、CLI 41、桌面 20。`push` 到 `main` 或 PR 时，[ci.yml](.github/workflows/ci.yml) 在 `windows-latest` 上执行以上检查并分别构建桌面端与 CLI；推送 `v*` 标签时，[release.yml](.github/workflows/release.yml) 校验版本、测试、构建并发布桌面端/CLI exe、ZIP 与 `SHA256SUMS`。示例：
+当前共 **300 个测试**：核心 239、CLI 41、桌面 20。`push` 到 `main` 或 PR 时，[ci.yml](.github/workflows/ci.yml) 在 `windows-latest` 上执行以上检查并分别构建桌面端与 CLI；推送 `v*` 标签时，[release.yml](.github/workflows/release.yml) 校验版本、测试、构建并发布桌面端/CLI exe、ZIP 与 `SHA256SUMS`。示例：
 
-性能回归基线（7 个确定性 CLI 场景与时长/峰值内存/CPU 口径）见 [docs/PERF_BASELINE.md](docs/PERF_BASELINE.md)，原始样本在 [docs/perf_baseline.json](docs/perf_baseline.json)；用 `tools/generate_perf_datasets.py` 和 `tools/perf-baseline.ps1` 在同一环境复现。
+性能回归基线（7 个确定性 CLI 场景与时长/峰值内存/CPU 口径）见 [docs/PERF_BASELINE.md](docs/PERF_BASELINE.md)，原始样本在 [docs/perf_baseline.json](docs/perf_baseline.json)；文档同时记录 Round115 的十六进制大文件优化前后对照。用 `tools/generate_perf_datasets.py` 和 `tools/perf-baseline.ps1` 在同一环境复现。
 
 ```bash
 git tag v0.1.0
