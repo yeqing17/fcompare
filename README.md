@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="apps/fcompare-desktop/assets/icon-128.png" width="104" alt="fcompare icon">
+<img src="apps/fcompare-desktop/assets/icon-128.png" width="104" alt="Fcompare icon">
 
-# fcompare
+# Fcompare
 
-**featherweight compare toolbox** — 轻量、本地优先的对照与合并工作台
+**Fcompare — featherweight compare toolbox** — 轻量、本地优先的对照与合并工作台
 
 Rust 1.90.0 · [CPUI](https://cpui.io/) 0.4 · Windows 10+ · MIT OR Apache-2.0
 
@@ -12,11 +12,11 @@ Rust 1.90.0 · [CPUI](https://cpui.io/) 0.4 · Windows 10+ · MIT OR Apache-2.0
 
 ---
 
-fcompare 用 Rust + [CPUI](https://cpui.io/) 把常用对照工具收进一个纯原生窗口：八种比较模式、三路文本合并、文本编辑与补丁、文件夹同步、报告和命名会话。所有比较都在本机完成。**f** 是 **featherweight**，与同系列的 [fadb](https://github.com/yeqing17/fadb)、[fhdc](https://github.com/yeqing17/fhdc) 一样，尽量用轻依赖把常用的事做顺手。
+Fcompare 用 Rust + [CPUI](https://cpui.io/) 把常用对照工具收进一个纯原生窗口：八种比较模式、三路文本合并、文本编辑与补丁、文件夹同步、报告和命名会话。所有比较都在本机完成。**f** 是 **featherweight**，与同系列的 [Fadb](https://github.com/yeqing17/fadb)、[Fhdc](https://github.com/yeqing17/fhdc) 一样，尽量用轻依赖把常用的事做顺手。
 
-![fcompare 文本比较](docs/screenshots/text-actions-zh.png)
+![Fcompare 文本比较](docs/screenshots/text-actions-zh.png)
 
-> fcompare 0.1.0 是 Beyond Compare 风格的可运行 MVP，**不是完整替代品**。详细功能、限制和后续路线见 [能力对照与路线图](docs/FEATURE_MATRIX.md)，CPUI 调研见 [CPUI 调研](docs/CPUI_RESEARCH.md)。
+> Fcompare 目前是 Beyond Compare 风格的可运行 MVP，**不是完整替代品**。详细功能、限制和后续路线见 [能力对照与路线图](docs/FEATURE_MATRIX.md)，CPUI 调研见 [CPUI 调研](docs/CPUI_RESEARCH.md)。
 
 ## 功能
 

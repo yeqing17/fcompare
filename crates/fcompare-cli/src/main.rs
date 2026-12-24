@@ -156,7 +156,7 @@ enum Command {
     },
     /// List saved sync restore points from a backup folder
     #[command(
-        long_about = "List the saved sync restore points in a backup folder, newest first.\n\nEach entry shows the sync group, target folder, snapshot folder and entry count. Pass a group or snapshot name to `fcompare restore`. Only snapshots with a readable manifest are listed; the default folder is fcompare's normal backups folder."
+        long_about = "List the saved sync restore points in a backup folder, newest first.\n\nEach entry shows the sync group, target folder, snapshot folder and entry count. Pass a group or snapshot name to `fcompare restore`. Only snapshots with a readable manifest are listed; the default folder is Fcompare's normal backups folder."
     )]
     Backups {
         /// Backup parent folder to inspect (default: fcompare's backups folder)
@@ -179,7 +179,7 @@ enum Command {
     },
     /// List saved text restore points from a backup folder
     #[command(
-        long_about = "List saved text safety copies that have a valid metadata manifest, newest first.\n\nEach entry shows its 1-based index, backup folder name, creation time, original byte count and target file. Pass an index or backup folder name to `fcompare text-restore`. Legacy backups without metadata are ignored, and the default folder is fcompare's normal backups folder."
+        long_about = "List saved text safety copies that have a valid metadata manifest, newest first.\n\nEach entry shows its 1-based index, backup folder name, creation time, original byte count and target file. Pass an index or backup folder name to `fcompare text-restore`. Legacy backups without metadata are ignored, and the default folder is Fcompare's normal backups folder."
     )]
     TextBackups {
         /// Backup parent folder to inspect (default: fcompare's backups folder)
@@ -236,8 +236,8 @@ enum Command {
 #[command(
     name = "fcompare",
     version,
-    about = "fcompare - featherweight compare toolbox",
-    long_about = "A fast, native compare toolbox: text, folders, ZIP archives, tables, images, hex, MP3 and versions.\n\nExit codes: 0 = identical, clean merge, or the patch/extraction succeeded; 1 = differences found or conflicts remain in a merge; 2 = error or invalid usage.\n\nText comparisons can write their unified diff to a file with --patch-out <PATH>.\nUse `fcompare merge <BASE> <LEFT> <RIGHT> [--output <PATH>]` for a three-way text merge.\nUse `fcompare patch <TARGET> <PATCH> [--output <PATH> | --in-place]` to preview or strictly apply a unified diff.\nUse `fcompare extract <ARCHIVE> <ENTRY> <OUTPUT> [--force]` to save one verified ZIP entry.\nUse `fcompare extract-all <ARCHIVE> <OUTPUT_DIR>` to extract every file entry into a new or empty folder.\nUse `fcompare extract-cover <MP3> <OUTPUT> [--force]` to save the first embedded ID3 cover as its original image bytes.\nUse `fcompare sync <LEFT_DIR> <RIGHT_DIR> [--direction left-to-right|right-to-left|both-ways] [--apply]` to preview or safely apply a folder sync.\nUse `fcompare backups [--backup-dir <DIR>]` and `fcompare restore <GROUP_OR_SNAPSHOT> [--backup-dir <DIR>] [--apply]` to list and restore saved sync snapshots.\nUse `fcompare text-backups [--backup-dir <DIR>]` and `fcompare text-restore <INDEX_OR_BACKUP_NAME> [--backup-dir <DIR>] [--apply]` to list and restore saved text safety copies.\nFolder comparisons can label byte-identical one-sided files as renamed with --detect-renames. Repeatable --include and --exclude globs filter folder and sync file entries.\nTable mode also compares JSON arrays of objects, JSON Lines, and XLSX worksheets (first sheet by default; use --xlsx-sheet to select another; read-only). Numeric table cells can ignore differences within --numeric-tolerance, optionally limited to --numeric-tolerance-columns; add --relative-numeric-tolerance for scale-relative comparison. --numeric-tolerance-overrides COLUMN=TOLERANCE,... gives individual columns their own absolute threshold; --relative-numeric-tolerance-overrides COLUMN=TOLERANCE,... sets per-column relative thresholds. When a numeric tolerance is active, grouped thousands (1,234.50) and trailing percentages (12.5%) are understood.\nUse --parse-dates to compare ISO-8601-like date/time table cells by UTC instant; when dates are parsed, numeric tolerances apply to the difference in seconds.\nUse --align-columns-by-name to align right-hand table columns to the left header order; unmatched right columns are appended and missing columns compare as empty.",
+    about = "Fcompare — featherweight compare toolbox",
+    long_about = "Fcompare — a fast, native compare toolbox: text, folders, ZIP archives, tables, images, hex, MP3 and versions.\n\nExit codes: 0 = identical, clean merge, or the patch/extraction succeeded; 1 = differences found or conflicts remain in a merge; 2 = error or invalid usage.\n\nText comparisons can write their unified diff to a file with --patch-out <PATH>.\nUse `fcompare merge <BASE> <LEFT> <RIGHT> [--output <PATH>]` for a three-way text merge.\nUse `fcompare patch <TARGET> <PATCH> [--output <PATH> | --in-place]` to preview or strictly apply a unified diff.\nUse `fcompare extract <ARCHIVE> <ENTRY> <OUTPUT> [--force]` to save one verified ZIP entry.\nUse `fcompare extract-all <ARCHIVE> <OUTPUT_DIR>` to extract every file entry into a new or empty folder.\nUse `fcompare extract-cover <MP3> <OUTPUT> [--force]` to save the first embedded ID3 cover as its original image bytes.\nUse `fcompare sync <LEFT_DIR> <RIGHT_DIR> [--direction left-to-right|right-to-left|both-ways] [--apply]` to preview or safely apply a folder sync.\nUse `fcompare backups [--backup-dir <DIR>]` and `fcompare restore <GROUP_OR_SNAPSHOT> [--backup-dir <DIR>] [--apply]` to list and restore saved sync snapshots.\nUse `fcompare text-backups [--backup-dir <DIR>]` and `fcompare text-restore <INDEX_OR_BACKUP_NAME> [--backup-dir <DIR>] [--apply]` to list and restore saved text safety copies.\nFolder comparisons can label byte-identical one-sided files as renamed with --detect-renames. Repeatable --include and --exclude globs filter folder and sync file entries.\nTable mode also compares JSON arrays of objects, JSON Lines, and XLSX worksheets (first sheet by default; use --xlsx-sheet to select another; read-only). Numeric table cells can ignore differences within --numeric-tolerance, optionally limited to --numeric-tolerance-columns; add --relative-numeric-tolerance for scale-relative comparison. --numeric-tolerance-overrides COLUMN=TOLERANCE,... gives individual columns their own absolute threshold; --relative-numeric-tolerance-overrides COLUMN=TOLERANCE,... sets per-column relative thresholds. When a numeric tolerance is active, grouped thousands (1,234.50) and trailing percentages (12.5%) are understood.\nUse --parse-dates to compare ISO-8601-like date/time table cells by UTC instant; when dates are parsed, numeric tolerances apply to the difference in seconds.\nUse --align-columns-by-name to align right-hand table columns to the left header order; unmatched right columns are appended and missing columns compare as empty.",
     arg_required_else_help = true
 )]
 struct Cli {
@@ -1001,7 +1001,7 @@ fn run(cli: &Cli) -> Result<Outcome> {
             let comparison = hex::compare_hex_files(left_path, right_path)?;
             let identical = comparison.is_identical();
             let mut report =
-                Report::new("fcompare · Hex comparison").with_subtitle(format!("{left} ↔ {right}"));
+                Report::new("Fcompare · Hex comparison").with_subtitle(format!("{left} ↔ {right}"));
             report.push_stat(
                 "Verdict",
                 if identical {
@@ -1201,7 +1201,7 @@ fn run_sync(
         + plan.renamed_differences.len();
 
     println!(
-        "fcompare folder sync — {}",
+        "Fcompare folder sync — {}",
         if apply { "apply" } else { "dry run" }
     );
     println!("Left:  {}", left.display());
@@ -1425,7 +1425,7 @@ fn run_restore(
     let records = list_sync_backup_records(&parent);
     let selected = resolve_restore_records(&records, selector)?;
     println!(
-        "fcompare restore — {}",
+        "Fcompare restore — {}",
         if apply { "apply" } else { "dry run" }
     );
     println!("Backup folder: {}", parent.display());
@@ -1538,7 +1538,7 @@ fn run_text_restore(
     let records = list_text_backup_records(&parent);
     let selected = resolve_text_restore_record(&records, selector)?;
     println!(
-        "fcompare text-restore — {}",
+        "Fcompare text-restore — {}",
         if apply { "apply" } else { "dry run" }
     );
     println!("Backup folder: {}", parent.display());
@@ -1586,7 +1586,7 @@ fn run_text_prune(
     let candidates = text_backup_prune_candidates(&records, keep);
     let kept = records.len().saturating_sub(candidates.len());
     println!(
-        "fcompare text-prune — {}",
+        "Fcompare text-prune — {}",
         if apply { "apply" } else { "dry run" }
     );
     println!("Backup folder: {}", parent.display());
@@ -2494,7 +2494,7 @@ mod tests {
             .map(String::from)
             .to_vec();
         let text = render_version_sort(&versions, "auto", false).unwrap();
-        assert!(text.contains("fcompare · Version ranking"));
+        assert!(text.contains("Fcompare · Version ranking"));
         assert!(text.contains("1.2.0"));
         assert!(text.contains("1.10.0"));
         assert!(text.contains("2.0.0-rc.1"));
@@ -2502,7 +2502,7 @@ mod tests {
 
         let json = render_version_sort(&versions, "auto", true).unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(value["title"], "fcompare · Version ranking");
+        assert_eq!(value["title"], "Fcompare · Version ranking");
         assert_eq!(value["summary"][0]["value"], "SemVer");
         assert_eq!(value["summary"][2]["value"], "3");
         assert_eq!(value["summary"][3]["value"], "1");

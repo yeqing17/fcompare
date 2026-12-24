@@ -1,4 +1,4 @@
-//! fcompare — a featherweight compare workbench built with CPUI.
+//! Fcompare — a featherweight compare workbench built with CPUI.
 //!
 //! One small native executable: text, folder, table, image, hex, MP3 and
 //! version comparison plus three-way merge, all rendered on the CPU.
@@ -50,7 +50,7 @@ fn main() -> Result<(), cpui::Error> {
         }
     }
     let (light, dark) = theme::app_themes();
-    let mut options = Options::new("fcompare — featherweight compare toolbox")
+    let mut options = Options::new("Fcompare — featherweight compare toolbox")
         .size(1320, 860)
         .min_size(1000, 680)
         .centered()

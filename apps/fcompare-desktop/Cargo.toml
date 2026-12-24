@@ -1,6 +1,6 @@
 [package]
 name = "fcompare"
-description = "fcompare — featherweight compare toolbox"
+description = "Fcompare — featherweight compare toolbox"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

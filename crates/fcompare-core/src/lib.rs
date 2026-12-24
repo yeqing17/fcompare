@@ -102,8 +102,8 @@ pub use xlsx::{
     XlsxSheet, compare_xlsx_files, is_xlsx_path, read_xlsx_first_sheet, read_xlsx_sheet,
 };
 
-/// The human name of this crate shown in `--version` and reports.
-pub const DISPLAY_NAME: &str = "fcompare";
+/// The human name of this project shown in `--version`, reports and About.
+pub const DISPLAY_NAME: &str = "Fcompare";
 /// Marketing line reused by the GUI, CLI and README.
 pub const SLOGAN: &str = "featherweight compare toolbox";
 /// Version of the engine API and session format.

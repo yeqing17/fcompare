@@ -14,8 +14,8 @@ use fcompare_core::CompareMode;
 
 use crate::config;
 
-const PICK_LEFT_LABEL: &str = "选择左侧文件用于 fcompare 比较";
-const COMPARE_LEFT_LABEL: &str = "与已选择的左侧文件比较（fcompare）";
+const PICK_LEFT_LABEL: &str = "选择左侧文件用于 Fcompare 比较";
+const COMPARE_LEFT_LABEL: &str = "与已选择的左侧文件比较（Fcompare）";
 const ROOTS: [&str; 2] = ["*", "Directory"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]

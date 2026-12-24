@@ -1,6 +1,6 @@
 [package]
 name = "fcompare-core"
-description = "Comparison engines for fcompare — a featherweight compare toolbox in Rust"
+description = "Comparison engines for Fcompare — a featherweight compare toolbox in Rust"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

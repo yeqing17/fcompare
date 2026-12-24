@@ -2219,10 +2219,10 @@ impl FCompareApp {
             .children(|ui| {
                 ui.row().gap(10.0).items_center().children(|ui| {
                     if let Some(logo) = &self.logo {
-                        ui.image(logo).size(36.0, 36.0).alt("fcompare app icon");
+                        ui.image(logo).size(36.0, 36.0).alt("Fcompare app icon");
                     }
                     ui.column().gap(0.0).children(|ui| {
-                        ui.text("fcompare").font_bold().text_size(18.0);
+                        ui.text("Fcompare").font_bold().text_size(18.0);
                         ui.text("featherweight compare").muted().text_sm();
                     });
                 });
@@ -2321,7 +2321,7 @@ impl FCompareApp {
                         toggle_nav = true;
                     }
                     if compact && let Some(logo) = &self.logo {
-                        ui.image(logo).size(26.0, 26.0).alt("fcompare app icon");
+                        ui.image(logo).size(26.0, 26.0).alt("Fcompare app icon");
                     }
                     ui.column()
                         .gap(if compact { 0.0 } else { 2.0 })
@@ -4107,13 +4107,13 @@ impl FCompareApp {
         }
         let explorer_installed = crate::explorer::is_installed();
         let mut explorer_action: Option<bool> = None;
-        ui.dialog("about").title("关于 fcompare").children(|ui| {
+        ui.dialog("about").title("关于 Fcompare").children(|ui| {
             ui.row().gap(14.0).items_center().children(|ui| {
                 if let Some(logo) = &self.logo {
-                    ui.image(logo).size(56.0, 56.0).alt("fcompare app icon");
+                    ui.image(logo).size(56.0, 56.0).alt("Fcompare app icon");
                 }
                 ui.column().gap(2.0).children(|ui| {
-                    ui.text(format!("fcompare {}", env!("CARGO_PKG_VERSION")))
+                    ui.text(format!("Fcompare {}", env!("CARGO_PKG_VERSION")))
                         .font_bold()
                         .text_size(20.0);
                     ui.text(fcompare_core::SLOGAN).muted();

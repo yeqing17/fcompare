@@ -1,14 +1,14 @@
-# fcompare 能力对照与路线图
+# Fcompare 能力对照与路线图
 
 > 目标产品：Scooter Software 的 Beyond Compare（Windows 文件/文件夹/文本/数据/图片等对照工具）。
 >
-> 本文诚实记录 fcompare 0.1.0 目前覆盖到哪里。图例：✅ 已实现并验证；◐ 部分实现；— 尚未实现（路线图）。
+> 本文诚实记录 Fcompare 0.1.x 目前覆盖到哪里。图例：✅ 已实现并验证；◐ 部分实现；— 尚未实现（路线图）。
 
 ## 一、总览
 
-fcompare 已有 **8 个比较引擎（其中 ZIP 归档为只读比较并支持单条目内容预览、单条目校验导出与整包安全导出，MP3 支持 ID3 标签字段级对照、APIC/PIC 封面元数据摘要、桌面内嵌封面预览与导出） + 1 个三路文本合并工具（桌面 + CLI，含逐冲突手动解决与合并结果手工编辑） + 带确认、安全快照/Undo、可选历史恢复点（含可选配对整组恢复）与显式保留/清理（同步和文本恢复点均支持）与目标根安全预检并带可选同内容重命名检测及单向实际重命名同步的单向与双向文件夹同步 + 带写前自动快照/Undo 的文本逐 hunk 写回与全文编辑 + 统一 diff 导出 + 本地命名会话库 + 桌面/CLI 双入口（含 `fcompare sync` 同步 CLI） + 多格式报告**，能作为日常轻量对照工具使用；但**不是 Beyond Compare 的完整功能等价替代品**。BC 的三向合并同步、通用文件版本库与后台/定时保留策略、归档写入与其他归档格式、规则/格式系统等高级能力仍有明显差距，下面逐项列出。
+Fcompare 已有 **8 个比较引擎（其中 ZIP 归档为只读比较并支持单条目内容预览、单条目校验导出与整包安全导出，MP3 支持 ID3 标签字段级对照、APIC/PIC 封面元数据摘要、桌面内嵌封面预览与导出） + 1 个三路文本合并工具（桌面 + CLI，含逐冲突手动解决与合并结果手工编辑） + 带确认、安全快照/Undo、可选历史恢复点（含可选配对整组恢复）与显式保留/清理（同步和文本恢复点均支持）与目标根安全预检并带可选同内容重命名检测及单向实际重命名同步的单向与双向文件夹同步 + 带写前自动快照/Undo 的文本逐 hunk 写回与全文编辑 + 统一 diff 导出 + 本地命名会话库 + 桌面/CLI 双入口（含 `fcompare sync` 同步 CLI） + 多格式报告**，能作为日常轻量对照工具使用；但**不是 Beyond Compare 的完整功能等价替代品**。BC 的三向合并同步、通用文件版本库与后台/定时保留策略、归档写入与其他归档格式、规则/格式系统等高级能力仍有明显差距，下面逐项列出。
 
-| 能力 | fcompare 0.1.0 | 说明 |
+| 能力 | Fcompare 0.1.x | 说明 |
 | --- | --- | --- |
 | 文本对照（Text Compare） | ✅ | 逐行对齐、词级差异、忽略规则、上一处/下一处、过滤、报告、逐 hunk 预览写回、左右全文自由编辑、差异行单行编辑、写前自动安全快照与 Undo |
 | 文件夹对照（Folder Compare） | ✅ | 递归、隐藏文件、内容/快速判定、glob 包含/排除、时间容差、可选同内容重命名检测 |
@@ -258,7 +258,7 @@ fcompare 已有 **8 个比较引擎（其中 ZIP 归档为只读比较并支持�
 
 ## 四、结论
 
-fcompare 0.1.0 已经是一个架构清晰、可运行的 **Beyond Compare 风格轻量替代品 MVP**：核心引擎独立可测，桌面与 CLI 共用同一个 core，品牌与 fhdc/fadb 系列一致，UI 已用真实 Windows 窗口逐模式验证（含只读 ZIP 归档、归档条目详情、内容预览、单条目导出与整包安全导出，以及 MP3 ID3 标签字段级对照、内嵌封面预览与导出），并具备可确认、可快照撤销并可从 **Restore points** 选择性恢复历史快照的单向与双向智能文件夹同步、逐冲突三路合并解决及合并结果手工编辑（桌面 + CLI）、带写前自动快照、Undo 与 Redo 的文本逐 hunk 写回、全文编辑、差异行单行编辑及跨重启文本恢复点、本地命名会话库，以及桌面/CLI 统一 diff 生成、导出与严格应用，图片预览 50%–200% 缩放、Fit 与平移、EXIF 方向自动校正、亮度直方图及基础文件元数据显示；结果页的路径、报告、差异行、合并结果与表格记录行可复制到系统剪贴板；文本比较另支持自定义整行通配/正则忽略模式；文件夹/同步支持 glob 包含过滤（桌面 Include globs / CLI `--include`）；表格模式可只读读取 `.xlsx` 并按名称或 1-based 位置选择工作表、把 `.json` / `.jsonl` / `.ndjson` 只读映射为表格对照，并支持比较列的数值绝对/相对容差、按比较列选择容差范围及每列独立阈值覆盖；主界面菜单/顶栏中文化并提供 Beyond Compare 风格的全部/差别/相同/上下文/次要视图筛选；CLI 新增 `fcompare sync`（默认 dry-run，`--apply` 写入并创建安全快照，退出码 0/1/2）及 `fcompare backups` / `fcompare restore` 与 `fcompare text-backups` / `fcompare text-restore` / `fcompare text-prune`（命令行查看、恢复托管快照/文本恢复点与保留清理，默认 dry-run），测试共 **219 项通过**（core 181 + CLI 27 + desktop 11）。但“拥有 Beyond Compare 所有功能”仍是长期目标，而非当前事实；本文件最后更新于 2026-12-21。
+Fcompare 0.1.x 已经是一个架构清晰、可运行的 **Beyond Compare 风格轻量替代品 MVP**：核心引擎独立可测，桌面与 CLI 共用同一个 core，品牌与 fhdc/fadb 系列一致，UI 已用真实 Windows 窗口逐模式验证（含只读 ZIP 归档、归档条目详情、内容预览、单条目导出与整包安全导出，以及 MP3 ID3 标签字段级对照、内嵌封面预览与导出），并具备可确认、可快照撤销并可从 **Restore points** 选择性恢复历史快照的单向与双向智能文件夹同步、逐冲突三路合并解决及合并结果手工编辑（桌面 + CLI）、带写前自动快照、Undo 与 Redo 的文本逐 hunk 写回、全文编辑、差异行单行编辑及跨重启文本恢复点、本地命名会话库，以及桌面/CLI 统一 diff 生成、导出与严格应用，图片预览 50%–200% 缩放、Fit 与平移、EXIF 方向自动校正、亮度直方图及基础文件元数据显示；结果页的路径、报告、差异行、合并结果与表格记录行可复制到系统剪贴板；文本比较另支持自定义整行通配/正则忽略模式；文件夹/同步支持 glob 包含过滤（桌面 Include globs / CLI `--include`）；表格模式可只读读取 `.xlsx` 并按名称或 1-based 位置选择工作表、把 `.json` / `.jsonl` / `.ndjson` 只读映射为表格对照，并支持比较列的数值绝对/相对容差、按比较列选择容差范围及每列独立阈值覆盖；主界面菜单/顶栏中文化并提供 Beyond Compare 风格的全部/差别/相同/上下文/次要视图筛选；CLI 新增 `fcompare sync`（默认 dry-run，`--apply` 写入并创建安全快照，退出码 0/1/2）及 `fcompare backups` / `fcompare restore` 与 `fcompare text-backups` / `fcompare text-restore` / `fcompare text-prune`（命令行查看、恢复托管快照/文本恢复点与保留清理，默认 dry-run），测试共 **219 项通过**（core 181 + CLI 27 + desktop 11）。但“拥有 Beyond Compare 所有功能”仍是长期目标，而非当前事实；本文件最后更新于 2026-12-21。
 
 **2026-12-19 补记 — 自定义忽略行通配已实测**：`target\ignore-pattern-smoke` 夹具在桌面文本输入卡填 `Timestamp:*, *generated*` 得到 `IDENTICAL · 4 lines left · 4 right · 2 equal · 2 left / 2 right lines ignored by patterns`（[ignore-line-patterns.png](screenshots/ignore-line-patterns.png)）；只保留 `*generated*` 时为 `1 changed / 2 equal / 1 left / 1 right ignored`，选中差异行点 **Apply to right →** 被拒绝并显示 `Hunk transfer is unavailable while Ignore line patterns omits lines. Clear those patterns and compare again.`，无文件写入。CLI `--ignore-line-pattern` 重复两次得到 exit 0 / IDENTICAL / 2 equal / 左右各 2 行 ignored；不带规则为 exit 1 / 3 equal / 1 changed。新增 2 项 core 测试，`cargo test --workspace` **143 项通过**（core 134 + CLI 6 + desktop 3），fmt/clippy 通过。仍未实现真正的按类型规则系统、字内就地编辑等后续路线。
 
@@ -378,3 +378,5 @@ fcompare 0.1.0 已经是一个架构清晰、可运行的 **Beyond Compare 风�
 **2026-12-24 补记 — 文本语法高亮（Round94）**：新增核心模块 `crates/fcompare-core/src/syntax.rs`（无新增依赖，纯单行词法分析；详细设计见上方“语法高亮 / 语言感知规则”行），修复了非 `[` 开头 `#` 行（如 `#include` 在非 C 语言或普通文本注释）误入预处理分支后返回空 token 列表的问题，保证 `highlight_line` 对任意非空输入在开启语言时总是给出覆盖 `0..line.len()` 的 UTF-8 连续分区。桌面 `Session` 新增 `syntax_highlight`（默认 `true`）与 `syntax_language`（默认 `"auto"`）并做旧 JSON 默认兼容；文本结果编辑工具条下方新增 **语法高亮** 复选框、**语言** 下拉（自动或 16 种语言）与 `当前：…` 提示，结果行绘制在 `changed` 差异行上与词级差异背景带叠加，选中行保持高对比配色。新增 5 项语法测试与 1 项会话持久化测试，当前 **272 项通过**（core 219 + CLI 37 + desktop 16），fmt/clippy 通过。Release 桌面经 CUA 载入 13 行 Rust 样本（3 行修改、10 行相同），UIA 确认复选框开启、下拉默认 `自动（按扩展名）`、显示 `当前：Rust`；PrintWindow 截图在差异行区域实测到关键字蓝、字符串绿、类型青、数字琥珀等语法着色像素（非纯灰文本），随后经 UIA 切换关闭（复选框变为 false 且语言下拉收起）与重新开启（恢复 true、`当前：Rust`）均生效并正常关闭窗口。截图 [syntax-highlight.png](screenshots/syntax-highlight.png)。
 
 **2026-12-24 补记 — 图像手动/自动像素对齐偏移与差异图导出**：`ImageCompareOptions` 新增 `offset_x` / `offset_y`（`-2048..=2048`）与 `auto_align_offset` / `offset_search_radius`（`0..=128`，默认 16），并提供 builder `with_offset` / `with_auto_align_offset`；手动偏移只对右图平移 `(ox, oy)` 后计算画布并集与重叠像素，自动搜索由 `find_best_offset` 最小化重叠区平均通道误差并在同分时偏向 `(0,0)` 及更小偏移。核心 `ImageComparison::aligned(right_side)` 返回对齐后图像，CLI 用 `--image-offset-x PX` / `--image-offset-y PX` / `--image-auto-align` / `--image-offset-search-radius PX` / `--image-diff-out PATH` 调用并导出对齐后的差异叠加 `diff` 位图 PNG（拒绝覆盖左右输入图，否则退出码 2）。桌面图像输入卡与结果页均已接入并对草稿输入做越界提示（保留上次合法值生效）。新增 3 项核心测试（手动正/负偏移对齐与画布扩展、自动偏移搜索与同分优先零偏移、serde 默认/范围夹取/PNG 往返）和 2 项 CLI 测试（参数解析与越界拒绝；端到端偏移比较、差异图写出及源图防覆盖守卫），桌面新增输入校验测试，当前 **256 项通过**（core 207 + CLI 35 + desktop 14）；fmt/clippy 通过。
+
+**2026-12-25 补记 — 展示品牌名统一为 Fcompare**：桌面端窗口标题、侧栏与关于对话框、Windows 可执行文件资源属性（ProductName/FileDescription/CompanyName）、Explorer 右键菜单中文标签、CLI bout、各 Cargo 包 description、核心 DISPLAY_NAME、所有报告标题/HTML 页脚与 README/功能矩阵标题统一使用 **Fcompare**（与 Fadb、Fhdc 的展示风格一致）；crate、二进制名、配置目录、pp_id、注册表命令键与 CLI 命令示例仍保持小写 compare。现有 276 项测试通过，fmt/clippy 通过。

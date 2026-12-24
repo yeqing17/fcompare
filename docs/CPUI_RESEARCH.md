@@ -92,7 +92,7 @@ CPUI 官方明确：`ui` 每帧会访问你在代码里声明的所有控件，�
 ### 4.1 窗口与启动
 
 ```rust
-let options = Options::new("fcompare — featherweight compare toolbox")
+let options = Options::new("Fcompare — featherweight compare toolbox")
     .size(1320.0, 860.0)
     .min_size(1000.0, 680.0)
     .centered()
