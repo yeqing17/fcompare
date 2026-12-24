@@ -12,6 +12,7 @@ mod detail_views;
 mod explorer;
 mod image_state;
 mod preview_exports_ui;
+mod report_history_ui;
 mod state;
 mod sync_ui;
 mod tabs;
