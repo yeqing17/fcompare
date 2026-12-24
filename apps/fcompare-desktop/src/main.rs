@@ -10,6 +10,7 @@ mod config;
 mod detail_views;
 mod explorer;
 mod image_state;
+mod state;
 mod tabs;
 mod theme;
 mod views;
