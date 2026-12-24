@@ -14,6 +14,7 @@ mod image_state;
 mod state;
 mod sync_ui;
 mod tabs;
+mod text_edit_ui;
 mod theme;
 mod view_helpers;
 mod views;
