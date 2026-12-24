@@ -13,6 +13,7 @@ mod image_state;
 mod state;
 mod tabs;
 mod theme;
+mod view_helpers;
 mod views;
 
 use cpui::{Bitmap, FontSpec, Options};
